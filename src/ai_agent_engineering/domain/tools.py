@@ -1,12 +1,13 @@
 """Tool definitions, calls and results."""
 
-from typing import Any, Self
+from typing import Self
 
 from pydantic import Field, model_validator
 
 from ai_agent_engineering.domain.base import DomainModel
 from ai_agent_engineering.domain.enums import ToolSideEffect
 from ai_agent_engineering.domain.errors import ErrorInfo
+from ai_agent_engineering.domain.frozen import FrozenJsonObject
 
 TOOL_NAME_PATTERN = r"^[a-z][a-z0-9_]{0,63}$"
 
@@ -18,8 +19,8 @@ class ToolDefinition(DomainModel):
     description: str = Field(min_length=1, max_length=1000)
     side_effect: ToolSideEffect
     tags: tuple[str, ...] = ()
-    input_schema: dict[str, Any]
-    output_schema: dict[str, Any]
+    input_schema: FrozenJsonObject
+    output_schema: FrozenJsonObject
 
     @property
     def is_read_only(self) -> bool:
@@ -31,7 +32,7 @@ class ToolCall(DomainModel):
 
     id: str = Field(min_length=1, max_length=128)
     name: str = Field(pattern=TOOL_NAME_PATTERN)
-    arguments: dict[str, Any] = Field(default_factory=dict)
+    arguments: FrozenJsonObject = Field(default_factory=dict, validate_default=True)
 
 
 class ToolResult(DomainModel):
@@ -39,7 +40,7 @@ class ToolResult(DomainModel):
 
     call_id: str = Field(min_length=1, max_length=128)
     tool_name: str = Field(pattern=TOOL_NAME_PATTERN)
-    output: dict[str, Any] | None = None
+    output: FrozenJsonObject | None = None
     error: ErrorInfo | None = None
 
     @model_validator(mode="after")

@@ -20,6 +20,16 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "AGENT_MAX_TOTAL_TOKENS",
         "AGENT_PROVIDER_TIMEOUT_SECONDS",
         "AGENT_TOOL_TIMEOUT_SECONDS",
+        "AGENT_OPENAI_API_KEY",
+        "AGENT_OPENAI_MODEL",
+        "AGENT_ANTHROPIC_API_KEY",
+        "AGENT_ANTHROPIC_MODEL",
+        "AGENT_MAX_OUTPUT_TOKENS",
+        "AGENT_MAX_CONTEXT_MESSAGES",
+        "AGENT_MAX_CONTEXT_TOKENS",
+        "AGENT_SESSION_MAX_SESSIONS",
+        "AGENT_SESSION_MAX_MESSAGES",
+        "AGENT_SESSION_TTL_SECONDS",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -64,7 +74,13 @@ def test_env_example_is_valid() -> None:
         ("AGENT_PROVIDER_TIMEOUT_SECONDS", "-1"),
         ("AGENT_TOOL_TIMEOUT_SECONDS", "0"),
         ("AGENT_ENVIRONMENT", "staging"),
-        ("AGENT_LLM_PROVIDER", "openai"),
+        ("AGENT_LLM_PROVIDER", "gemini"),
+        ("AGENT_OPENAI_MODEL", "bad model!"),
+        ("AGENT_ANTHROPIC_MODEL", ""),
+        ("AGENT_OPENAI_API_KEY", ""),
+        ("AGENT_MAX_OUTPUT_TOKENS", "0"),
+        ("AGENT_MAX_CONTEXT_MESSAGES", "0"),
+        ("AGENT_SESSION_TTL_SECONDS", "0"),
     ],
 )
 def test_invalid_values_raise_configuration_error(
@@ -105,3 +121,45 @@ def test_runtime_limits_are_configurable(monkeypatch: pytest.MonkeyPatch) -> Non
     assert (limits.max_provider_requests, limits.max_provider_retries) == (7, 1)
     assert (limits.max_total_tokens, limits.provider_timeout_seconds) == (500, 4.0)
     assert limits.tool_timeout_seconds == 2.0
+
+
+def test_provider_defaults_to_fake_with_no_credentials() -> None:
+    settings = load_settings(env_file=None)
+    assert settings.llm_provider == "fake"
+    assert settings.openai_api_key is None
+    assert settings.anthropic_api_key is None
+
+
+def test_api_keys_are_secret_strings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AGENT_LLM_PROVIDER", "openai")
+    monkeypatch.setenv("AGENT_OPENAI_API_KEY", "sk-synthetic-NEVER-PRINT")
+    monkeypatch.setenv("AGENT_OPENAI_MODEL", "some-model")
+    settings = load_settings(env_file=None)
+    assert settings.openai_api_key is not None
+    assert settings.openai_api_key.get_secret_value() == "sk-synthetic-NEVER-PRINT"
+    for text in (repr(settings), str(settings), settings.model_dump_json()):
+        assert "NEVER-PRINT" not in text
+
+
+def test_invalid_model_id_error_does_not_echo_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AGENT_OPENAI_MODEL", "bad model SENTINEL-VALUE!")
+    with pytest.raises(ConfigurationError) as info:
+        load_settings(env_file=None)
+    assert "AGENT_OPENAI_MODEL" in str(info.value)
+    assert "SENTINEL-VALUE" not in str(info.value)
+
+
+def test_model_ids_are_configuration_not_code(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AGENT_ANTHROPIC_MODEL", "vendor/model-name:2026.1@v2")
+    assert load_settings(env_file=None).anthropic_model == "vendor/model-name:2026.1@v2"
+
+
+def test_context_and_session_helpers_use_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AGENT_MAX_CONTEXT_MESSAGES", "7")
+    monkeypatch.setenv("AGENT_SESSION_MAX_SESSIONS", "3")
+    monkeypatch.setenv("AGENT_SESSION_TTL_SECONDS", "12.5")
+    settings = load_settings(env_file=None)
+    assert settings.context_manager()._max_messages == 7
+    assert settings.session_store()._max_sessions == 3
+    assert settings.session_store()._ttl == 12.5
+    assert settings.execution_limits().max_output_tokens == 4096

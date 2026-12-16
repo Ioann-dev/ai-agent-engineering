@@ -4,6 +4,7 @@ from pydantic import Field
 
 from ai_agent_engineering.domain.base import DomainModel
 from ai_agent_engineering.domain.enums import ErrorCode
+from ai_agent_engineering.domain.frozen import FrozenStrMap
 
 
 class ErrorInfo(DomainModel):
@@ -15,4 +16,4 @@ class ErrorInfo(DomainModel):
     code: ErrorCode
     message: str = Field(min_length=1, max_length=2000)
     retryable: bool = False
-    details: dict[str, str] = Field(default_factory=dict)
+    details: FrozenStrMap = Field(default_factory=dict, validate_default=True)

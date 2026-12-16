@@ -61,6 +61,22 @@ class ErrorCode(StrEnum):
     INVALID_PROVIDER_RESPONSE = "invalid_provider_response"
     INVALID_STATE = "invalid_state_transition"
     INTERNAL = "internal_error"
+    CONTEXT_LIMIT = "context_limit_exceeded"
+    INVALID_CONVERSATION = "invalid_conversation"
+    PROVIDER_RATE_LIMITED = "provider_rate_limited"
+    PROVIDER_QUOTA = "provider_quota_exceeded"
+    PROVIDER_UNAVAILABLE = "provider_unavailable"
+    PROVIDER_CONNECTION = "provider_connection_error"
+    PROVIDER_AUTHENTICATION = "provider_authentication_error"
+    PROVIDER_PERMISSION = "provider_permission_error"
+    PROVIDER_INVALID_REQUEST = "provider_invalid_request"
+    PROVIDER_CONTEXT_LENGTH = "provider_context_length_exceeded"
+    PROVIDER_MALFORMED_RESPONSE = "provider_malformed_response"
+    PROVIDER_REFUSAL = "provider_refusal"
+    SESSION_NOT_FOUND = "session_not_found"
+    SESSION_CONFLICT = "session_conflict"
+    SESSION_LIMIT = "session_limit_exceeded"
+    SESSION_INVALID = "session_invalid"
 
 
 class TerminationReason(StrEnum):
@@ -70,11 +86,13 @@ class TerminationReason(StrEnum):
     PROVIDER_FAILURE = "provider_failure"
     INVALID_PROVIDER_RESPONSE = "invalid_provider_response"
     INTERNAL_ERROR = "internal_error"
+    INVALID_REQUEST = "invalid_request"
     DEADLINE_EXCEEDED = "deadline_exceeded"
     STEP_LIMIT = "step_limit"
     PROVIDER_REQUEST_LIMIT = "provider_request_limit"
     TOOL_CALL_LIMIT = "tool_call_limit"
     TOKEN_LIMIT = "token_limit"  # noqa: S105 - enum label, not a credential
+    CONTEXT_LIMIT = "context_limit"
     POLICY_DENIED = "policy_denied"
     CANCELLED = "cancelled"
 
@@ -88,11 +106,21 @@ _STATUS_BY_REASON: dict[TerminationReason, ExecutionStatus] = {
     TerminationReason.PROVIDER_FAILURE: ExecutionStatus.FAILED,
     TerminationReason.INVALID_PROVIDER_RESPONSE: ExecutionStatus.FAILED,
     TerminationReason.INTERNAL_ERROR: ExecutionStatus.FAILED,
+    TerminationReason.INVALID_REQUEST: ExecutionStatus.FAILED,
     TerminationReason.DEADLINE_EXCEEDED: ExecutionStatus.TIMED_OUT,
     TerminationReason.STEP_LIMIT: ExecutionStatus.LIMIT_EXCEEDED,
     TerminationReason.PROVIDER_REQUEST_LIMIT: ExecutionStatus.LIMIT_EXCEEDED,
     TerminationReason.TOOL_CALL_LIMIT: ExecutionStatus.LIMIT_EXCEEDED,
     TerminationReason.TOKEN_LIMIT: ExecutionStatus.LIMIT_EXCEEDED,
+    TerminationReason.CONTEXT_LIMIT: ExecutionStatus.LIMIT_EXCEEDED,
     TerminationReason.POLICY_DENIED: ExecutionStatus.POLICY_DENIED,
     TerminationReason.CANCELLED: ExecutionStatus.CANCELLED,
 }
+
+
+class StopReason(StrEnum):
+    """Why a provider stopped generating, normalized across providers."""
+
+    END_TURN = "end_turn"
+    TOOL_USE = "tool_use"
+    MAX_TOKENS = "max_tokens"

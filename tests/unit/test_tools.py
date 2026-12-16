@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field, ValidationError
 from ai_agent_engineering.domain import ErrorCode, ToolCall, ToolSideEffect
 from ai_agent_engineering.exceptions import (
     DuplicateToolError,
+    PublicToolError,
     ToolExecutionError,
     ToolNotFoundError,
 )
@@ -39,6 +40,13 @@ class FailingTool(Tool[EchoInput, EchoOutput]):
 
     async def execute(self, arguments: EchoInput) -> EchoOutput:
         raise ToolExecutionError("expected failure")
+
+
+class PublicFailingTool(FailingTool):
+    name = "public_failing"
+
+    async def execute(self, arguments: EchoInput) -> EchoOutput:
+        raise PublicToolError("safe to show")
 
 
 class CrashingTool(FailingTool):
@@ -141,7 +149,18 @@ async def test_expected_tool_failure_is_reported() -> None:
     registry.register(FailingTool())
     result = await registry.execute(ToolCall(id="c1", name="failing", arguments={"text": "a"}))
     assert result.error is not None
-    assert result.error.message == "expected failure"
+    assert result.error.message == "tool execution failed"  # plain tool errors are masked
+    assert "expected failure" not in result.error.model_dump_json()
+
+
+async def test_public_tool_error_message_is_reported() -> None:
+    registry = ToolRegistry()
+    registry.register(PublicFailingTool())
+    result = await registry.execute(
+        ToolCall(id="c1", name="public_failing", arguments={"text": "a"})
+    )
+    assert result.error is not None
+    assert result.error.message == "safe to show"
 
 
 async def test_unexpected_exception_is_masked() -> None:

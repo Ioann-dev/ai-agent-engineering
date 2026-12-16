@@ -8,6 +8,7 @@ from datetime import datetime
 from enum import StrEnum
 
 from ai_agent_engineering.domain.base import DomainModel
+from ai_agent_engineering.domain.frozen import FrozenAttributes
 
 type AttributeValue = str | int | float | bool
 
@@ -38,4 +39,4 @@ class ExecutionEvent(DomainModel):
     provider_requests: int
     tool_calls: int
     total_tokens: int
-    attributes: dict[str, AttributeValue]
+    attributes: FrozenAttributes

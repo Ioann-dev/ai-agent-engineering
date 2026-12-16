@@ -43,5 +43,7 @@ class ExecutionLimits(DomainModel):
     """Cumulative provider-reported tokens. Retrospective: checked after each response."""
     provider_timeout_seconds: float = Field(default=30.0, gt=0, le=3600)
     tool_timeout_seconds: float = Field(default=10.0, gt=0, le=3600)
+    max_output_tokens: int = Field(default=4096, ge=1, le=10_000_000)
+    """Upper bound requested for one response; reduced to fit the remaining token budget."""
     max_tool_input_bytes: int = Field(default=16_384, ge=2, le=1_048_576)
     max_tool_output_bytes: int = Field(default=65_536, ge=2, le=1_048_576)

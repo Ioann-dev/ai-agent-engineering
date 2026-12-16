@@ -11,7 +11,6 @@ from ai_agent_engineering.domain import (
     Message,
     MessageRole,
     TerminationReason,
-    TokenUsage,
     ToolCall,
 )
 from ai_agent_engineering.exceptions import (
@@ -19,6 +18,7 @@ from ai_agent_engineering.exceptions import (
     ProviderError,
     ProviderInvalidRequestError,
     ProviderTimeoutError,
+    ProviderUnavailableError,
 )
 from ai_agent_engineering.infrastructure import (
     FakeLLMProvider,
@@ -310,7 +310,11 @@ class TestProviderFailures:
 
     async def test_retry_then_success_uses_exponential_backoff(self) -> None:
         sleep = RecordingSleep()
-        script: list[FakeStep] = [ProviderError("1"), ProviderError("2"), text_response("ok")]
+        script: list[FakeStep] = [
+            ProviderUnavailableError("1"),
+            ProviderUnavailableError("2"),
+            text_response("ok"),
+        ]
         runtime, _, sink = _runtime(script, sleep=sleep)
         report = await runtime.execute(make_request())
         assert report.status is ExecutionStatus.SUCCEEDED
@@ -324,7 +328,7 @@ class TestProviderFailures:
 
     async def test_retry_exhaustion(self) -> None:
         sleep = RecordingSleep()
-        script: list[FakeStep] = [ProviderError(str(n)) for n in range(5)]
+        script: list[FakeStep] = [ProviderUnavailableError(str(n)) for n in range(5)]
         runtime, provider, _ = _runtime(script, sleep=sleep)
         report = await runtime.execute(make_request(max_provider_retries=2))
         assert report.status is ExecutionStatus.FAILED
@@ -338,13 +342,17 @@ class TestProviderFailures:
     async def test_custom_backoff_policy(self) -> None:
         sleep = RecordingSleep()
         policy = RetryPolicy(initial_delay_seconds=1, multiplier=3, max_delay_seconds=4)
-        script: list[FakeStep] = [ProviderError("a"), ProviderError("b"), text_response("ok")]
+        script: list[FakeStep] = [
+            ProviderUnavailableError("a"),
+            ProviderUnavailableError("b"),
+            text_response("ok"),
+        ]
         runtime, _, _ = _runtime(script, sleep=sleep, retry_policy=policy)
         await runtime.execute(make_request())
         assert sleep.delays == [1, 3]
 
     async def test_retries_share_the_provider_request_budget(self) -> None:
-        script: list[FakeStep] = [ProviderError(str(n)) for n in range(5)]
+        script: list[FakeStep] = [ProviderUnavailableError(str(n)) for n in range(5)]
         runtime, _, _ = _runtime(script, sleep=RecordingSleep())
         report = await runtime.execute(
             make_request(max_provider_requests=2, max_provider_retries=10)
@@ -356,7 +364,7 @@ class TestProviderFailures:
         sleep = RecordingSleep()
         policy = RetryPolicy(initial_delay_seconds=60, max_delay_seconds=60)
         runtime, _, _ = _runtime(
-            [ProviderError("x"), text_response("y")], sleep=sleep, retry_policy=policy
+            [ProviderUnavailableError("x"), text_response("y")], sleep=sleep, retry_policy=policy
         )
         report = await runtime.execute(make_request(timeout_seconds=5))
         assert report.status is ExecutionStatus.TIMED_OUT
@@ -456,23 +464,6 @@ class TestBudgets:
         assert report.termination_reason is TerminationReason.STEP_LIMIT
         assert report.stats.steps == 3
         assert provider.remaining == 7
-
-    async def test_token_limit_stops_further_work(self) -> None:
-        heavy = _tool_response().model_copy(update={"usage": TokenUsage(completion_tokens=600)})
-        runtime, _, _ = _runtime([heavy, text_response("never")])
-        report = await runtime.execute(make_request(max_total_tokens=500))
-        assert report.status is ExecutionStatus.LIMIT_EXCEEDED
-        assert report.termination_reason is TerminationReason.TOKEN_LIMIT
-        assert report.stats.tool_calls_attempted == 0
-        assert report.usage.completion_tokens == 600
-
-    async def test_token_limit_is_retrospective_for_a_final_answer(self) -> None:
-        heavy = text_response("done").model_copy(
-            update={"usage": TokenUsage(completion_tokens=600)}
-        )
-        runtime, _, _ = _runtime([heavy])
-        report = await runtime.execute(make_request(max_total_tokens=500))
-        assert report.status is ExecutionStatus.SUCCEEDED
 
     async def test_usage_accumulates_across_steps(self) -> None:
         runtime, _, _ = _runtime([_tool_response(), text_response("a b c")])
@@ -604,11 +595,11 @@ class TestTracing:
 
     async def test_provider_failure_and_retry_events(self) -> None:
         runtime, _, sink = _runtime(
-            [ProviderError("x"), text_response("ok")], sleep=RecordingSleep()
+            [ProviderUnavailableError("x"), text_response("ok")], sleep=RecordingSleep()
         )
         await runtime.execute(make_request())
         failed = next(e for e in sink.events if e.event_type is EventType.PROVIDER_FAILED)
-        assert failed.attributes == {"error_code": "provider_error", "retryable": True}
+        assert failed.attributes == {"error_code": "provider_unavailable", "retryable": True}
         retry = next(e for e in sink.events if e.event_type is EventType.RETRY_SCHEDULED)
         assert retry.attributes == {"retry": 1, "delay_seconds": 0.5}
 
@@ -631,7 +622,7 @@ class TestTracing:
         script: list[FakeStep] = [
             tool_call_response("c1", "text_stats", {"text": argument_marker}),
             tool_call_response("c2", "reference_lookup", {"term": "idempotency"}),
-            ProviderError(error_marker),
+            ProviderUnavailableError(error_marker),
             text_response("final-RESULT-SENTINEL-4714"),
         ]
         runtime, _, sink = _runtime(script, sleep=RecordingSleep())

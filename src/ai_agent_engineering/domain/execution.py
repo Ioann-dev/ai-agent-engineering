@@ -8,6 +8,7 @@ from pydantic import Field, model_validator
 from ai_agent_engineering.domain.base import DomainModel
 from ai_agent_engineering.domain.enums import ExecutionStatus
 from ai_agent_engineering.domain.errors import ErrorInfo
+from ai_agent_engineering.domain.frozen import FrozenStrMap
 from ai_agent_engineering.domain.messages import Message
 from ai_agent_engineering.domain.usage import ExecutionLimits, TokenUsage
 
@@ -17,7 +18,7 @@ class ExecutionContext(DomainModel):
 
     request_id: str = Field(default_factory=lambda: uuid4().hex, min_length=1, max_length=128)
     limits: ExecutionLimits = Field(default_factory=ExecutionLimits)
-    metadata: dict[str, str] = Field(default_factory=dict)
+    metadata: FrozenStrMap = Field(default_factory=dict, validate_default=True)
 
 
 class AgentRequest(DomainModel):

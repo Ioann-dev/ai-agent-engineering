@@ -7,7 +7,7 @@ from enum import StrEnum
 from pydantic import Field
 
 from ai_agent_engineering.domain import ToolSideEffect
-from ai_agent_engineering.exceptions import ToolExecutionError
+from ai_agent_engineering.exceptions import PublicToolError
 from ai_agent_engineering.tools.base import Tool, ToolModel
 
 NUMBER_PATTERN = r"^-?\d{1,20}(\.\d{1,20})?$"
@@ -52,5 +52,5 @@ class CalculatorTool(Tool[CalculatorInput, CalculatorOutput]):
         try:
             result = _OPERATIONS[arguments.operation](context, left, right)
         except (DivisionByZero, InvalidOperation):
-            raise ToolExecutionError("division by zero") from None
+            raise PublicToolError("division by zero") from None
         return CalculatorOutput(result="0" if result == 0 else format(result.normalize(), "f"))

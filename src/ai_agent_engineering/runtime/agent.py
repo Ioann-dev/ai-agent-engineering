@@ -5,6 +5,7 @@ import time
 from collections.abc import Awaitable, Callable
 from uuid import uuid4
 
+from ai_agent_engineering.context import ContextManager, PreparedContext, group_messages
 from ai_agent_engineering.domain import (
     AgentRequest,
     AgentResponse,
@@ -13,11 +14,17 @@ from ai_agent_engineering.domain import (
     ExecutionReport,
     ExecutionStats,
     Message,
+    StopReason,
     TerminationReason,
     ToolCall,
     ToolResult,
 )
-from ai_agent_engineering.exceptions import ProviderError, ProviderTimeoutError
+from ai_agent_engineering.exceptions import (
+    ContextBudgetExceededError,
+    ConversationStructureError,
+    ProviderError,
+    ProviderTimeoutError,
+)
 from ai_agent_engineering.llm import LLMProvider, LLMRequest, LLMResponse
 from ai_agent_engineering.runtime.abort import ExecutionAborted
 from ai_agent_engineering.runtime.budget import ExecutionBudget
@@ -54,12 +61,14 @@ class AgentRuntime:
         retry_policy: RetryPolicy | None = None,
         event_sink: EventSink | None = None,
         tool_executor: ToolExecutor | None = None,
+        context_manager: ContextManager | None = None,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._provider = provider
         self._tools = tools
         self._executor = tool_executor or ToolExecutor(tools, policy)
+        self._context = context_manager or ContextManager()
         self._retry = retry_policy or RetryPolicy()
         self._sink = event_sink or NullEventSink()
         self._clock = clock
@@ -83,6 +92,7 @@ class AgentRuntime:
         state.start()
         error: ErrorInfo | None = None
         try:
+            self._validate_request(request)
             await self._drive(state, budget, tracer)
             state.finish(TerminationReason.FINAL_RESPONSE)
         except ExecutionAborted as aborted:
@@ -110,47 +120,69 @@ class AgentRuntime:
                 return
             await self._run_tool_calls(message.tool_calls, state, budget, tracer)
 
+    @staticmethod
+    def _validate_request(request: AgentRequest) -> None:
+        try:
+            group_messages(request.messages)
+        except ConversationStructureError:
+            raise ExecutionAborted(
+                TerminationReason.INVALID_REQUEST,
+                ErrorCode.INVALID_CONVERSATION,
+                "The request contains an invalid conversation structure.",
+            ) from None
+
+    def _prepare_context(self, state: ExecutionState) -> PreparedContext:
+        try:
+            return self._context.prepare(state.messages, self._tools.definitions())
+        except ContextBudgetExceededError:
+            raise ExecutionAborted(
+                TerminationReason.CONTEXT_LIMIT,
+                ErrorCode.CONTEXT_LIMIT,
+                "The mandatory conversation context exceeds the configured limits.",
+            ) from None
+
     async def _complete(
         self, state: ExecutionState, budget: ExecutionBudget, tracer: ExecutionTracer
     ) -> LLMResponse:
         limits = budget.limits
+        prepared = self._prepare_context(state)
         retries = 0
         while True:
+            output_cap = budget.output_token_cap(prepared.estimated_tokens)
             budget.start_provider_request()
             timeout = budget.timeout_for(limits.provider_timeout_seconds)
             request = LLMRequest(
-                messages=state.messages,
+                messages=prepared.messages,
                 tools=self._tools.definitions(),
                 timeout_seconds=max(timeout.seconds, 1e-6),
+                max_output_tokens=output_cap,
             )
             tracer.emit(
                 EventType.PROVIDER_REQUESTED,
                 attempt=retries + 1,
                 message_count=len(request.messages),
+                dropped_messages=prepared.dropped_messages,
+                estimated_prompt_tokens=prepared.estimated_tokens,
+                max_output_tokens=output_cap,
             )
-            failure = await self._attempt(request, timeout.seconds, timeout.is_deadline, budget)
-            if isinstance(failure, LLMResponse):
-                budget.record_usage(failure.usage)
-                tracer.emit(
-                    EventType.PROVIDER_RESPONDED,
-                    tool_call_count=len(failure.message.tool_calls),
-                    prompt_tokens=failure.usage.prompt_tokens,
-                    completion_tokens=failure.usage.completion_tokens,
-                )
-                return failure
+            outcome = await self._attempt(request, timeout.seconds, timeout.is_deadline, budget)
+            if isinstance(outcome, LLMResponse):
+                return self._accept(outcome, budget, tracer)
+            if outcome.usage is not None:
+                budget.record_usage(outcome.usage)
             tracer.emit(
                 EventType.PROVIDER_FAILED,
-                error_code=failure.code.value,
-                retryable=failure.retryable,
+                error_code=outcome.code.value,
+                retryable=outcome.retryable,
             )
-            if not failure.retryable or retries >= limits.max_provider_retries:
+            if not outcome.retryable or retries >= limits.max_provider_retries:
                 raise ExecutionAborted(
                     TerminationReason.PROVIDER_FAILURE,
-                    failure.code,
+                    outcome.code,
                     _PROVIDER_TIMED_OUT
-                    if isinstance(failure, ProviderTimeoutError)
+                    if isinstance(outcome, ProviderTimeoutError)
                     else _PROVIDER_FAILED,
-                    retryable=failure.retryable,
+                    retryable=outcome.retryable,
                     details={"attempts": str(retries + 1)},
                 )
             retries += 1
@@ -160,6 +192,29 @@ class AgentRuntime:
             if delay >= budget.remaining_time():
                 raise budget.deadline_exceeded()
             await self._sleep(delay)
+
+    @staticmethod
+    def _accept(
+        response: LLMResponse, budget: ExecutionBudget, tracer: ExecutionTracer
+    ) -> LLMResponse:
+        """Record actual usage, then enforce the budget before anything acts on the response."""
+        if not response.usage_reported:
+            budget.unreported_responses += 1
+        budget.record_usage(response.usage)
+        tracer.emit(
+            EventType.PROVIDER_RESPONDED,
+            tool_call_count=len(response.message.tool_calls),
+            prompt_tokens=response.usage.prompt_tokens,
+            completion_tokens=response.usage.completion_tokens,
+            usage_reported=response.usage_reported,
+            stop_reason=response.stop_reason.value,
+        )
+        budget.check_usage_within_budget()
+        if response.stop_reason is StopReason.MAX_TOKENS:
+            raise budget.token_budget_exhausted(
+                "The response was cut off by the output token limit.", limit="output_tokens"
+            )
+        return response
 
     async def _attempt(
         self, request: LLMRequest, seconds: float, is_deadline: bool, budget: ExecutionBudget
@@ -228,6 +283,7 @@ class AgentRuntime:
             tool_calls_failed=failed,
             tool_calls_denied=int(reason is TerminationReason.POLICY_DENIED),
             elapsed_seconds=budget.elapsed(),
+            responses_without_usage=budget.unreported_responses,
         )
         return ExecutionReport(
             execution_id=state.execution_id,

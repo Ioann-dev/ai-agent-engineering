@@ -125,3 +125,55 @@ def test_offline_demo_script_runs(capsys: pytest.CaptureFixture[str]) -> None:
     assert "status: succeeded (final_response)" in output
     assert "status: policy_denied (policy_denied)" in output
     assert "tool was invoked: False" in output
+
+
+def test_session_memory_demo_runs_and_shows_its_guarantees(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    runpy.run_path(
+        str(Path(__file__).parents[2] / "examples" / "session_memory_demo.py"), run_name="__main__"
+    )
+    output = capsys.readouterr().out
+    assert "SIMULATED" in output
+    assert "-> EchoLLMProvider" in output
+    assert "I can see 2 user message(s)" in output  # memory across turns
+    assert "stored messages: alice=4 bob=2" in output  # isolation
+    assert "[S U A U]" in output  # trimmed request keeps a valid shape
+    assert "status: limit_exceeded (token_limit)" in output
+    assert "answer returned to caller: False" in output
+
+
+def test_live_example_refuses_without_explicit_confirmation(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import sys
+
+    import ai_agent_engineering.infrastructure as infrastructure
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        raise AssertionError("a provider must not be created without --live")
+
+    monkeypatch.setattr(infrastructure, "create_provider", forbidden)
+    monkeypatch.setattr(sys, "argv", ["live_provider.py"])
+    with pytest.raises(SystemExit) as exit_info:
+        runpy.run_path(
+            str(Path(__file__).parents[2] / "examples" / "live_provider.py"), run_name="__main__"
+        )
+    assert exit_info.value.code == 2
+    assert "Pass --live" in capsys.readouterr().out
+
+
+def test_live_example_with_confirmation_still_requires_explicit_provider_selection(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import sys
+
+    monkeypatch.delenv("AGENT_LLM_PROVIDER", raising=False)
+    monkeypatch.chdir(Path(__file__).parents[2] / "tests")  # no .env here
+    monkeypatch.setattr(sys, "argv", ["live_provider.py", "--live"])
+    with pytest.raises(SystemExit) as exit_info:
+        runpy.run_path(
+            str(Path(__file__).parents[2] / "examples" / "live_provider.py"), run_name="__main__"
+        )
+    assert exit_info.value.code == 2
+    assert "set it to 'openai' or 'anthropic' explicitly" in capsys.readouterr().out

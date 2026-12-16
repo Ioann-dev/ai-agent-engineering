@@ -5,7 +5,7 @@ from types import MappingProxyType
 from pydantic import Field
 
 from ai_agent_engineering.domain import ToolSideEffect
-from ai_agent_engineering.exceptions import ToolExecutionError
+from ai_agent_engineering.exceptions import PublicToolError
 from ai_agent_engineering.tools.base import Tool, ToolModel
 
 GLOSSARY = MappingProxyType(
@@ -47,5 +47,5 @@ class ReferenceLookupTool(Tool[ReferenceLookupInput, ReferenceLookupOutput]):
         definition = GLOSSARY.get(arguments.term)
         if definition is None:
             known = ", ".join(sorted(GLOSSARY))
-            raise ToolExecutionError(f"unknown term; known terms: {known}")
+            raise PublicToolError(f"unknown term; known terms: {known}")
         return ReferenceLookupOutput(term=arguments.term, definition=definition)

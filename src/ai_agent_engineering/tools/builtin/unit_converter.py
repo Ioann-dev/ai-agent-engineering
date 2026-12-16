@@ -6,7 +6,7 @@ from enum import StrEnum
 from pydantic import Field
 
 from ai_agent_engineering.domain import ToolSideEffect
-from ai_agent_engineering.exceptions import ToolExecutionError
+from ai_agent_engineering.exceptions import PublicToolError
 from ai_agent_engineering.tools.base import Tool, ToolModel
 from ai_agent_engineering.tools.builtin.calculator import NUMBER_PATTERN
 
@@ -74,7 +74,7 @@ class UnitConverterTool(Tool[UnitConverterInput, UnitConverterOutput]):
             base = _CONTEXT.multiply(value, _LINEAR[source][1])
             result = _CONTEXT.divide(base, _LINEAR[target][1])
         else:
-            raise ToolExecutionError(f"cannot convert {source.value} to {target.value}")
+            raise PublicToolError(f"cannot convert {source.value} to {target.value}")
         text = "0" if result == 0 else format(_CONTEXT.normalize(result), "f")
         return UnitConverterOutput(value=text, unit=target)
 

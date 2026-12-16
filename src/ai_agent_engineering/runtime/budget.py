@@ -38,6 +38,7 @@ class ExecutionBudget:
         self.provider_retries = 0
         self.tool_calls = 0
         self.usage = TokenUsage()
+        self.unreported_responses = 0
 
     def elapsed(self) -> float:
         return max(0.0, self._clock() - self._started)
@@ -97,6 +98,35 @@ class ExecutionBudget:
 
     def record_usage(self, usage: TokenUsage) -> None:
         self.usage = self.usage + usage
+
+    def remaining_tokens(self) -> int:
+        return max(0, self.limits.max_total_tokens - self.usage.total_tokens)
+
+    def output_token_cap(self, estimated_prompt_tokens: int) -> int:
+        """Output-token limit to request, or abort if no useful budget is left.
+
+        ``min(configured max_output_tokens, remaining budget - estimated prompt)``.
+        The prompt figure is an *estimate*; a provider that counts differently
+        can still overshoot, which is caught (retrospectively) after the response.
+        """
+        cap = min(self.limits.max_output_tokens, self.remaining_tokens() - estimated_prompt_tokens)
+        if cap < 1:
+            raise self.token_budget_exhausted("The token budget cannot cover another request.")
+        return cap
+
+    def check_usage_within_budget(self) -> None:
+        """Abort if provider-reported usage exceeds the budget (actual usage stays recorded)."""
+        if self.usage.total_tokens > self.limits.max_total_tokens:
+            raise self.token_budget_exhausted("The token budget was exceeded by the provider.")
+
+    @staticmethod
+    def token_budget_exhausted(message: str, limit: str = "token") -> ExecutionAborted:
+        return ExecutionAborted(
+            TerminationReason.TOKEN_LIMIT,
+            ErrorCode.LIMIT_EXCEEDED,
+            message,
+            details={"limit": limit},
+        )
 
     def _check_tokens(self) -> None:
         if self.usage.total_tokens >= self.limits.max_total_tokens:

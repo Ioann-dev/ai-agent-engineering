@@ -22,8 +22,9 @@ from ai_agent_engineering.domain import (
     TerminationReason,
     ToolCall,
     ToolResult,
+    thaw,
 )
-from ai_agent_engineering.exceptions import ToolExecutionError, ToolNotFoundError
+from ai_agent_engineering.exceptions import PublicToolError, ToolNotFoundError
 from ai_agent_engineering.runtime.abort import ExecutionAborted
 from ai_agent_engineering.runtime.budget import ExecutionBudget
 from ai_agent_engineering.runtime.policy import ToolPolicy
@@ -67,7 +68,8 @@ class ToolExecutor:
     ) -> dict[str, Any] | ErrorInfo:
         limits = budget.limits
         try:
-            raw_input = to_json(call.arguments)
+            plain_arguments = thaw(call.arguments)
+            raw_input = to_json(plain_arguments)
         except ValueError:
             return _error(ErrorCode.TOOL_VALIDATION, f"invalid arguments for tool '{call.name}'")
         if len(raw_input) > limits.max_tool_input_bytes:
@@ -79,7 +81,7 @@ class ToolExecutor:
         except ToolNotFoundError:
             return _error(ErrorCode.TOOL_NOT_FOUND, f"unknown tool '{call.name}'")
         try:
-            arguments = tool.input_model.model_validate(call.arguments)
+            arguments = tool.input_model.model_validate(plain_arguments)
         except ValidationError as exc:
             fields = ",".join(
                 sorted({".".join(map(str, e["loc"])) or "<root>" for e in exc.errors()})
@@ -130,7 +132,7 @@ class ToolExecutor:
             if scope.expired() and timeout.is_deadline:
                 raise budget.deadline_exceeded() from None
             return _error(ErrorCode.TOOL_TIMEOUT, f"tool '{call.name}' timed out")
-        except ToolExecutionError as exc:
+        except PublicToolError as exc:
             return _error(ErrorCode.TOOL_EXECUTION, exc.message[:_MAX_TOOL_MESSAGE])
         except Exception:
             return _error(ErrorCode.TOOL_EXECUTION, f"tool '{call.name}' failed unexpectedly")

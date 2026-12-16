@@ -23,6 +23,8 @@ class ExecutionStats(DomainModel):
     tool_calls_failed: int = Field(ge=0)
     tool_calls_denied: int = Field(ge=0)
     elapsed_seconds: float = Field(ge=0)
+    responses_without_usage: int = Field(default=0, ge=0)
+    """Provider responses that reported no token usage (not counted, never estimated)."""
 
 
 class ExecutionReport(DomainModel):

@@ -96,3 +96,61 @@ def test_provider_response_must_be_an_assistant_message() -> None:
 
     with pytest.raises(ValidationError, match="assistant"):
         LLMResponse(message=Message.user("not allowed"))
+
+
+async def test_fork_replays_the_original_script_independently() -> None:
+    from ai_agent_engineering.domain import ToolCall  # noqa: F401
+
+    original = FakeLLMProvider([text_response("one"), text_response("two")])
+    await original.complete(_request())
+    fork = original.fork()
+    assert fork.remaining == 2  # starts from the beginning, not from where `original` is
+    assert fork.requests == []
+    assert (await fork.complete(_request())).message.content == "one"
+    assert original.remaining == 1  # consuming the fork does not affect the original
+
+
+async def test_forked_providers_can_run_concurrently_without_interference() -> None:
+    import asyncio
+
+    base = FakeLLMProvider([text_response("a"), text_response("b")])
+
+    async def drain(provider: FakeLLMProvider) -> list[str]:
+        out = []
+        for _ in range(2):
+            await asyncio.sleep(0)
+            out.append((await provider.complete(_request())).message.content)
+        return out
+
+    results = await asyncio.gather(*(drain(base.fork()) for _ in range(10)))
+    assert all(r == ["a", "b"] for r in results)
+
+
+async def test_echo_provider_is_stateless_and_deterministic() -> None:
+    from ai_agent_engineering.infrastructure import EchoLLMProvider
+
+    provider = EchoLLMProvider()
+    request = LLMRequest(
+        messages=(Message.user("first"), Message.assistant("x"), Message.user("last"))
+    )
+    first = await provider.complete(request)
+    assert first == await provider.complete(request)
+    assert "'last'" in first.message.content
+    assert "2 user message(s)" in first.message.content
+    assert first.usage.total_tokens > 0
+    long_request = LLMRequest(messages=(Message.user("w" * 500),))
+    assert "..." in (await provider.complete(long_request)).message.content
+
+
+async def test_echo_provider_without_a_user_message() -> None:
+    from ai_agent_engineering.infrastructure import EchoLLMProvider
+
+    request = LLMRequest(messages=(Message.assistant("only"),))
+    assert "0 user message(s)" in (await EchoLLMProvider().complete(request)).message.content
+
+
+async def test_scripted_responses_without_usage_are_passed_through_untouched() -> None:
+    silent = text_response("x").model_copy(update={"usage_reported": False})
+    response = await FakeLLMProvider([silent]).complete(_request())
+    assert not response.usage_reported
+    assert response.usage.prompt_tokens == 0

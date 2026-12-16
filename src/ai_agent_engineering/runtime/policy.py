@@ -8,12 +8,13 @@ Decisions come from static configuration and from a trusted ``ApprovalHandler``
 supplied by the caller. Nothing the model or a tool returns can grant approval.
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from enum import StrEnum
 from typing import Any, Protocol
 
 from ai_agent_engineering.domain import ToolDefinition, ToolSideEffect
 from ai_agent_engineering.domain.base import DomainModel
+from ai_agent_engineering.domain.frozen import FrozenJsonObject
 
 
 class PolicyReason(StrEnum):
@@ -36,7 +37,7 @@ class ApprovalRequest(DomainModel):
     execution_id: str
     call_id: str
     tool_name: str
-    arguments: dict[str, Any]
+    arguments: FrozenJsonObject
 
 
 class ApprovalHandler(Protocol):
@@ -77,7 +78,7 @@ class ToolPolicy:
         *,
         execution_id: str,
         call_id: str,
-        arguments: dict[str, Any],
+        arguments: Mapping[str, Any],
     ) -> PolicyDecision:
         if definition.name in self._denylist:
             return PolicyDecision(allowed=False, reason=PolicyReason.DENIED_BY_DENYLIST)
@@ -88,7 +89,7 @@ class ToolPolicy:
         return await self._ask_approver(definition.name, execution_id, call_id, arguments)
 
     async def _ask_approver(
-        self, tool_name: str, execution_id: str, call_id: str, arguments: dict[str, Any]
+        self, tool_name: str, execution_id: str, call_id: str, arguments: Mapping[str, Any]
     ) -> PolicyDecision:
         request = ApprovalRequest(
             execution_id=execution_id, call_id=call_id, tool_name=tool_name, arguments=arguments

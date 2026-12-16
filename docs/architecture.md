@@ -13,6 +13,9 @@ This note describes how one execution flows through the runtime and which compon
 | `ToolPolicy` | Allowlist, denylist, read-only vs. side-effecting, and the trusted `ApprovalHandler`. |
 | `RetryPolicy` | Backoff schedule only. The retry count is the `max_provider_retries` limit. |
 | `ExecutionTracer` + `EventSink` | Structured, content-free trace events. Observes; never mutates. |
+| `ContextManager` | Deterministic per-request context preparation (Phase 3). No LLM calls. |
+| `ConversationRunner` + `SessionStore` | Multi-turn conversations over bounded, versioned in-memory sessions (Phase 3). |
+| `OpenAIProvider`, `AnthropicProvider` | Optional SDK adapters behind `LLMProvider` (Phase 3). |
 
 `AgentRuntime` creates a fresh `ExecutionState`, `ExecutionBudget` and `ExecutionTracer` for every `execute()` call, so concurrent executions share only the injected (stateless) provider, registry and policy.
 
@@ -20,9 +23,9 @@ This note describes how one execution flows through the runtime and which compon
 
 ```
 PENDING ──start──▶ RUNNING ──┬─▶ SUCCEEDED       (termination: final_response)
-   │                         ├─▶ FAILED          (provider_failure | invalid_provider_response | internal_error)
+   │                         ├─▶ FAILED          (provider_failure | invalid_provider_response | invalid_request | internal_error)
    │                         ├─▶ TIMED_OUT       (deadline_exceeded)
-   │                         ├─▶ LIMIT_EXCEEDED  (step_limit | provider_request_limit | tool_call_limit | token_limit)
+   │                         ├─▶ LIMIT_EXCEEDED  (step_limit | provider_request_limit | tool_call_limit | token_limit | context_limit)
    │                         ├─▶ POLICY_DENIED   (policy_denied)
    │                         └─▶ CANCELLED       (cancelled)
    └──────────────────────────▶ CANCELLED
@@ -34,9 +37,11 @@ Terminal states are final. The status is derived from the `TerminationReason` (`
 
 ```
 check deadline, step budget
-  └─▶ provider request  (check request + token budget; timeout = min(provider_timeout, time left))
+  └─▶ prepare context (trim whole old turns; error if the mandatory part does not fit)
+  └─▶ pre-request token check (output cap = min(max_output_tokens, remaining - estimated prompt))
+  └─▶ provider request  (check request budget; timeout = min(provider_timeout, time left))
         ├─ retryable failure and retries left ─▶ backoff ─▶ provider request again (same budget)
-        └─ response ─▶ record usage
+        └─ response ─▶ record actual usage ─▶ over budget or cut off by max tokens? ─▶ LIMIT_EXCEEDED
               ├─ no tool calls ─▶ FINAL_RESPONSE
               └─ tool calls ─▶ reject duplicate ids ─▶ for each call, in model order:
                      count attempt (tool-call budget) ─▶ ToolExecutor
@@ -50,7 +55,7 @@ check deadline, step budget
 | Lookup | unknown tool | error result returned to the model |
 | Argument validation | malformed arguments | error result returned to the model |
 | Authorization (immediately before invocation) | denied | **execution ends** with `POLICY_DENIED`; tool not invoked |
-| Invocation | tool error / unexpected exception | sanitized error result returned to the model |
+| Invocation | tool error / unexpected exception | sanitized error result returned to the model; the message is generic unless the tool raised `PublicToolError` |
 | Invocation | tool timeout | error result returned to the model |
 | Invocation | overall deadline reached | **execution ends** with `TIMED_OUT` |
 | Output validation | wrong type / schema / too large | error result returned to the model |
@@ -61,5 +66,43 @@ Recoverable failures still consume the step and tool-call budgets, so a model ca
 
 - **Model output is untrusted.** Tool names and arguments are validated; approval is never read from them.
 - **Tool results are untrusted data.** They are returned to the model as tool messages and never influence policy.
+- **Session history and `provider_state` are data, never instructions.** They are replayed to the model but never merged into system messages or consulted by policy.
 - **Approvals come only from the `ApprovalHandler`** supplied by the application that constructs the runtime.
 - **Registered tools are trusted application code.** The policy layer decides whether a call may reach a tool; it does not confine what the tool does. It is not an operating-system sandbox.
+
+## Provider layer (Phase 3)
+
+`LLMRequest` carries messages, tool definitions, a timeout and an optional `max_output_tokens`. `LLMResponse` carries one assistant message, `usage`, `usage_reported` (False when the provider sent none; usage is then zero, never estimated) and a normalized `stop_reason` (`end_turn`, `tool_use`, `max_tokens`).
+
+Adapters live in `infrastructure/` and are the only code that imports an SDK. The factory imports them lazily, so the base install works without the extras and a missing extra yields an actionable `ConfigurationError`. Every adapter exposes pure `build_request` / `parse_response` / `map_error` functions, which is what the tests exercise (through the real SDKs over a mocked transport).
+
+Opaque provider continuation data (OpenAI encrypted reasoning items, Anthropic thinking blocks) is stored as JSON in `Message.provider_state[<provider>]` and replayed only to the provider that produced it. It is sensitive, counts toward token estimates, and is kept with its message when context is trimmed or sessions are stored.
+
+Ownership of reliability concerns:
+
+| Concern | Owner |
+| --- | --- |
+| Retries and backoff | `AgentRuntime` only (SDK clients use `max_retries=0`) |
+| Per-request timeout | Runtime (`asyncio.timeout`) and passed to the SDK as a request timeout |
+| Error classification | The adapter (`map_error`); the runtime trusts `ProviderError.retryable` |
+| Token budget | Runtime (estimate before, actual usage after) |
+| Client lifecycle | Whoever created the provider (`close_provider`) |
+
+Unknown failures are not retryable. Raw response bodies never enter errors.
+
+## Sessions and context (Phase 3)
+
+```
+ConversationRunner.send(session, text)
+  1. snapshot = store.get(session)                  (immutable, with a version)
+  2. request  = [system prompt] + snapshot.messages + [user text]
+  3. report   = runtime.execute(request)            (ContextManager trims per provider request)
+  4. if succeeded: store.append(new messages, expected_version=snapshot.version)
+        stale version -> ConversationPersistenceError (report attached), nothing overwritten
+```
+
+A turn is a user message plus everything up to the next user message. The context manager keeps leading system messages and the current turn, and drops older turns whole, oldest first, so tool calls and their results are never separated. If the mandatory part does not fit, execution ends with `CONTEXT_LIMIT` rather than sending a truncated or invalid request. No summarization is performed in this phase.
+
+## Immutability
+
+Domain models are frozen, and nested JSON-like fields (`ToolCall.arguments`, `ToolResult.output`, schemas, `ErrorInfo.details`, `ExecutionContext.metadata`, `Message.provider_state`, event attributes) are copied on construction into read-only mappings and tuples (`domain/frozen.py`). Callers cannot alter a validated message through an alias; serialization produces plain dicts and lists. Tool implementations receive their own validated input model, not the frozen mapping.
