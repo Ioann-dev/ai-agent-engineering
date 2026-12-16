@@ -25,8 +25,23 @@ class TokenUsage(DomainModel):
 
 
 class ExecutionLimits(DomainModel):
-    """Upper bounds applied to a single agent execution."""
+    """Upper bounds applied to a single agent execution.
+
+    ``max_steps`` counts model round trips; ``max_tool_calls`` counts attempted
+    tool calls, including rejected ones.
+    """
 
     max_steps: int = Field(default=10, ge=1, le=100)
     max_tool_calls: int = Field(default=20, ge=0, le=500)
     timeout_seconds: float = Field(default=30.0, gt=0, le=3600)
+    """Overall execution deadline."""
+    max_provider_requests: int = Field(default=20, ge=1, le=500)
+    """Provider attempts per execution, retries included."""
+    max_provider_retries: int = Field(default=2, ge=0, le=10)
+    """Retries allowed per provider request (each retry also uses request budget)."""
+    max_total_tokens: int = Field(default=100_000, ge=1, le=100_000_000)
+    """Cumulative provider-reported tokens. Retrospective: checked after each response."""
+    provider_timeout_seconds: float = Field(default=30.0, gt=0, le=3600)
+    tool_timeout_seconds: float = Field(default=10.0, gt=0, le=3600)
+    max_tool_input_bytes: int = Field(default=16_384, ge=2, le=1_048_576)
+    max_tool_output_bytes: int = Field(default=65_536, ge=2, le=1_048_576)

@@ -8,9 +8,12 @@ from ai_agent_engineering.domain import (
     ErrorInfo,
     ExecutionContext,
     ExecutionLimits,
+    ExecutionReport,
+    ExecutionStats,
     ExecutionStatus,
     Message,
     MessageRole,
+    TerminationReason,
     TokenUsage,
     ToolCall,
     ToolDefinition,
@@ -158,3 +161,80 @@ class TestRequestAndResponse:
     def test_error_info_rejects_empty_message(self) -> None:
         with pytest.raises(ValidationError):
             ErrorInfo(code=ErrorCode.PROVIDER, message="")
+
+
+class TestPhaseTwoDomain:
+    def test_policy_denied_is_a_terminal_status(self) -> None:
+        assert ExecutionStatus.POLICY_DENIED.is_terminal
+
+    def test_every_termination_reason_maps_to_a_terminal_status(self) -> None:
+        assert all(reason.status.is_terminal for reason in TerminationReason)
+        assert TerminationReason.FINAL_RESPONSE.status is ExecutionStatus.SUCCEEDED
+
+    def test_new_limits_have_safe_defaults(self) -> None:
+        limits = ExecutionLimits()
+        assert limits.max_provider_requests >= 1
+        assert limits.max_total_tokens >= 1
+        assert 0 < limits.tool_timeout_seconds <= limits.timeout_seconds
+
+    @pytest.mark.parametrize(
+        "field",
+        [
+            "max_provider_requests=0",
+            "max_provider_retries=-1",
+            "max_provider_retries=11",
+            "max_total_tokens=0",
+            "provider_timeout_seconds=0",
+            "tool_timeout_seconds=0",
+            "max_tool_input_bytes=1",
+            "max_tool_output_bytes=2000000",
+        ],
+    )
+    def test_new_limits_reject_out_of_range(self, field: str) -> None:
+        name, value = field.split("=")
+        with pytest.raises(ValidationError):
+            ExecutionLimits.model_validate({name: float(value)})
+
+    def _report(self, **overrides: object) -> ExecutionReport:
+        fields: dict[str, object] = {
+            "execution_id": "e1",
+            "request_id": "r1",
+            "status": ExecutionStatus.SUCCEEDED,
+            "termination_reason": TerminationReason.FINAL_RESPONSE,
+            "response": AgentResponse(
+                request_id="r1", status=ExecutionStatus.SUCCEEDED, message=Message.assistant("ok")
+            ),
+            "stats": ExecutionStats(
+                steps=1,
+                provider_requests=1,
+                provider_retries=0,
+                tool_calls_attempted=0,
+                tool_calls_succeeded=0,
+                tool_calls_failed=0,
+                tool_calls_denied=0,
+                elapsed_seconds=0.1,
+            ),
+            "usage": TokenUsage(),
+            "transcript": (Message.user("hi"),),
+        }
+        return ExecutionReport.model_validate({**fields, **overrides})
+
+    def test_consistent_report_is_accepted(self) -> None:
+        assert self._report().status is ExecutionStatus.SUCCEEDED
+
+    def test_report_rejects_non_terminal_status(self) -> None:
+        with pytest.raises(ValidationError, match="terminal"):
+            self._report(status=ExecutionStatus.RUNNING)
+
+    def test_report_rejects_reason_status_mismatch(self) -> None:
+        with pytest.raises(ValidationError, match="does not match status"):
+            self._report(termination_reason=TerminationReason.STEP_LIMIT)
+
+    def test_report_rejects_response_status_mismatch(self) -> None:
+        mismatch = AgentResponse(
+            request_id="r1",
+            status=ExecutionStatus.FAILED,
+            error=ErrorInfo(code=ErrorCode.PROVIDER, message="x"),
+        )
+        with pytest.raises(ValidationError, match="response status"):
+            self._report(response=mismatch)

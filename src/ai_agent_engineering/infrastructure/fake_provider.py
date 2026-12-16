@@ -1,7 +1,7 @@
 """Deterministic scripted LLM provider for local development and tests."""
 
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 from ai_agent_engineering.domain import Message, TokenUsage, ToolCall
@@ -29,6 +29,11 @@ def tool_call_response(call_id: str, name: str, arguments: dict[str, Any]) -> LL
     return LLMResponse(message=Message.assistant(tool_calls=(call,)))
 
 
+def tool_calls_response(calls: Sequence[ToolCall]) -> LLMResponse:
+    """Build a response that requests several tool calls, in the given order."""
+    return LLMResponse(message=Message.assistant(tool_calls=tuple(calls)))
+
+
 class FakeLLMProvider:
     """Replays a fixed script of responses and failures, one per ``complete`` call.
 
@@ -49,7 +54,7 @@ class FakeLLMProvider:
     async def complete(self, request: LLMRequest) -> LLMResponse:
         self.requests.append(request)
         if not self._script:
-            raise ProviderError("fake provider script exhausted")
+            raise ProviderError("fake provider script exhausted", retryable=False)
         step = self._script.popleft()
         if isinstance(step, ProviderError):
             raise step

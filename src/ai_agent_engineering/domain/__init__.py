@@ -4,11 +4,13 @@ from ai_agent_engineering.domain.enums import (
     ErrorCode,
     ExecutionStatus,
     MessageRole,
+    TerminationReason,
     ToolSideEffect,
 )
 from ai_agent_engineering.domain.errors import ErrorInfo
 from ai_agent_engineering.domain.execution import AgentRequest, AgentResponse, ExecutionContext
 from ai_agent_engineering.domain.messages import Message
+from ai_agent_engineering.domain.report import ExecutionReport, ExecutionStats
 from ai_agent_engineering.domain.tools import ToolCall, ToolDefinition, ToolResult
 from ai_agent_engineering.domain.usage import ExecutionLimits, TokenUsage
 
@@ -19,9 +21,12 @@ __all__ = [
     "ErrorInfo",
     "ExecutionContext",
     "ExecutionLimits",
+    "ExecutionReport",
+    "ExecutionStats",
     "ExecutionStatus",
     "Message",
     "MessageRole",
+    "TerminationReason",
     "TokenUsage",
     "ToolCall",
     "ToolDefinition",

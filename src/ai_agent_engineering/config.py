@@ -26,12 +26,22 @@ class Settings(BaseSettings):
     max_steps: int = Field(default=10, ge=1, le=100)
     max_tool_calls: int = Field(default=20, ge=0, le=500)
     request_timeout_seconds: float = Field(default=30.0, gt=0, le=3600)
+    max_provider_requests: int = Field(default=20, ge=1, le=500)
+    max_provider_retries: int = Field(default=2, ge=0, le=10)
+    max_total_tokens: int = Field(default=100_000, ge=1, le=100_000_000)
+    provider_timeout_seconds: float = Field(default=30.0, gt=0, le=3600)
+    tool_timeout_seconds: float = Field(default=10.0, gt=0, le=3600)
 
     def execution_limits(self) -> ExecutionLimits:
         return ExecutionLimits(
             max_steps=self.max_steps,
             max_tool_calls=self.max_tool_calls,
             timeout_seconds=self.request_timeout_seconds,
+            max_provider_requests=self.max_provider_requests,
+            max_provider_retries=self.max_provider_retries,
+            max_total_tokens=self.max_total_tokens,
+            provider_timeout_seconds=self.provider_timeout_seconds,
+            tool_timeout_seconds=self.tool_timeout_seconds,
         )
 
 

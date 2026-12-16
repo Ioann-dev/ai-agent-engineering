@@ -3,9 +3,19 @@
 from abc import ABC, abstractmethod
 from typing import ClassVar
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from ai_agent_engineering.domain import ToolDefinition, ToolSideEffect
+
+
+class ToolModel(BaseModel):
+    """Recommended base for tool input and output models: frozen, rejects unknown fields.
+
+    Without ``extra="forbid"`` Pydantic silently drops unexpected arguments,
+    hiding model mistakes from the caller.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
 
 class Tool[InputT: BaseModel, OutputT: BaseModel](ABC):

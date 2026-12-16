@@ -73,3 +73,26 @@ async def test_records_requests() -> None:
 def test_request_requires_messages() -> None:
     with pytest.raises(ValidationError):
         LLMRequest(messages=())
+
+
+async def test_exhausted_script_is_not_retryable() -> None:
+    with pytest.raises(ProviderError) as info:
+        await FakeLLMProvider([]).complete(_request())
+    assert info.value.retryable is False
+
+
+async def test_multiple_tool_calls_keep_their_order() -> None:
+    from ai_agent_engineering.domain import ToolCall
+    from ai_agent_engineering.infrastructure import tool_calls_response
+
+    calls = [ToolCall(id="b", name="x"), ToolCall(id="a", name="y")]
+    provider = FakeLLMProvider([tool_calls_response(calls)])
+    message = (await provider.complete(_request())).message
+    assert [c.id for c in message.tool_calls] == ["b", "a"]
+
+
+def test_provider_response_must_be_an_assistant_message() -> None:
+    from ai_agent_engineering.llm import LLMResponse
+
+    with pytest.raises(ValidationError, match="assistant"):
+        LLMResponse(message=Message.user("not allowed"))

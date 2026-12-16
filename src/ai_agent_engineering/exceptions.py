@@ -13,10 +13,18 @@ class AgentEngineeringError(Exception):
     code: ErrorCode
     retryable: bool = False
 
-    def __init__(self, message: str, *, details: dict[str, str] | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        details: dict[str, str] | None = None,
+        retryable: bool | None = None,
+    ) -> None:
         super().__init__(message)
         self.message = message
         self.details = dict(details or {})
+        if retryable is not None:
+            self.retryable = retryable
 
     def to_error_info(self) -> ErrorInfo:
         """Convert to the serializable domain representation."""
@@ -59,3 +67,19 @@ class ToolExecutionError(AgentEngineeringError):
     """A tool raised while running. Tools may raise this to report expected failures."""
 
     code = ErrorCode.TOOL_EXECUTION
+
+
+class ProviderAuthenticationError(ProviderError):
+    """Credentials were rejected. Never retried."""
+
+    retryable = False
+
+
+class ProviderInvalidRequestError(ProviderError):
+    """The provider rejected the request as malformed. Never retried."""
+
+    retryable = False
+
+
+class InvalidStateTransitionError(AgentEngineeringError):
+    code = ErrorCode.INVALID_STATE

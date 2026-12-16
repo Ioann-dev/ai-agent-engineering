@@ -1,10 +1,10 @@
 """Asynchronous LLM provider contract."""
 
-from typing import Protocol, runtime_checkable
+from typing import Protocol, Self, runtime_checkable
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
-from ai_agent_engineering.domain import Message, TokenUsage, ToolDefinition
+from ai_agent_engineering.domain import Message, MessageRole, TokenUsage, ToolDefinition
 from ai_agent_engineering.domain.base import DomainModel
 
 
@@ -21,6 +21,12 @@ class LLMResponse(DomainModel):
 
     message: Message
     usage: TokenUsage = Field(default_factory=TokenUsage)
+
+    @model_validator(mode="after")
+    def _message_is_from_assistant(self) -> Self:
+        if self.message.role is not MessageRole.ASSISTANT:
+            raise ValueError("a provider response must contain an assistant message")
+        return self
 
 
 @runtime_checkable

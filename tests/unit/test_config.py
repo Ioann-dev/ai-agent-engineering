@@ -15,6 +15,11 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "AGENT_MAX_STEPS",
         "AGENT_MAX_TOOL_CALLS",
         "AGENT_REQUEST_TIMEOUT_SECONDS",
+        "AGENT_MAX_PROVIDER_REQUESTS",
+        "AGENT_MAX_PROVIDER_RETRIES",
+        "AGENT_MAX_TOTAL_TOKENS",
+        "AGENT_PROVIDER_TIMEOUT_SECONDS",
+        "AGENT_TOOL_TIMEOUT_SECONDS",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -53,6 +58,11 @@ def test_env_example_is_valid() -> None:
         ("AGENT_MAX_STEPS", "not-a-number"),
         ("AGENT_MAX_TOOL_CALLS", "-1"),
         ("AGENT_REQUEST_TIMEOUT_SECONDS", "0"),
+        ("AGENT_MAX_PROVIDER_REQUESTS", "0"),
+        ("AGENT_MAX_PROVIDER_RETRIES", "11"),
+        ("AGENT_MAX_TOTAL_TOKENS", "0"),
+        ("AGENT_PROVIDER_TIMEOUT_SECONDS", "-1"),
+        ("AGENT_TOOL_TIMEOUT_SECONDS", "0"),
         ("AGENT_ENVIRONMENT", "staging"),
         ("AGENT_LLM_PROVIDER", "openai"),
     ],
@@ -83,3 +93,15 @@ def test_settings_are_frozen() -> None:
     settings = Settings(_env_file=None)
     with pytest.raises(Exception, match="frozen"):
         settings.max_steps = 1  # type: ignore[misc]
+
+
+def test_runtime_limits_are_configurable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AGENT_MAX_PROVIDER_REQUESTS", "7")
+    monkeypatch.setenv("AGENT_MAX_PROVIDER_RETRIES", "1")
+    monkeypatch.setenv("AGENT_MAX_TOTAL_TOKENS", "500")
+    monkeypatch.setenv("AGENT_PROVIDER_TIMEOUT_SECONDS", "4")
+    monkeypatch.setenv("AGENT_TOOL_TIMEOUT_SECONDS", "2")
+    limits = load_settings(env_file=None).execution_limits()
+    assert (limits.max_provider_requests, limits.max_provider_retries) == (7, 1)
+    assert (limits.max_total_tokens, limits.provider_timeout_seconds) == (500, 4.0)
+    assert limits.tool_timeout_seconds == 2.0

@@ -13,7 +13,10 @@ class MessageRole(StrEnum):
 
 
 class ExecutionStatus(StrEnum):
-    """Lifecycle state of an agent execution."""
+    """Lifecycle state of an agent execution.
+
+    ``SUCCEEDED`` is the "completed" state: the model produced a final response.
+    """
 
     PENDING = "pending"
     RUNNING = "running"
@@ -22,6 +25,7 @@ class ExecutionStatus(StrEnum):
     TIMED_OUT = "timed_out"
     LIMIT_EXCEEDED = "limit_exceeded"
     CANCELLED = "cancelled"
+    POLICY_DENIED = "policy_denied"
 
     @property
     def is_terminal(self) -> bool:
@@ -45,3 +49,50 @@ class ErrorCode(StrEnum):
     TOOL_DUPLICATE = "tool_duplicate"
     TOOL_VALIDATION = "tool_validation_error"
     TOOL_EXECUTION = "tool_execution_error"
+    TOOL_TIMEOUT = "tool_timeout"
+    TOOL_INPUT_TOO_LARGE = "tool_input_too_large"
+    TOOL_OUTPUT_INVALID = "tool_output_invalid"
+    TOOL_OUTPUT_TOO_LARGE = "tool_output_too_large"
+    DUPLICATE_TOOL_CALL = "duplicate_tool_call"
+    POLICY_DENIED = "policy_denied"
+    LIMIT_EXCEEDED = "limit_exceeded"
+    EXECUTION_TIMEOUT = "execution_timeout"
+    CANCELLED = "cancelled"
+    INVALID_PROVIDER_RESPONSE = "invalid_provider_response"
+    INVALID_STATE = "invalid_state_transition"
+    INTERNAL = "internal_error"
+
+
+class TerminationReason(StrEnum):
+    """Why an execution ended. Each reason maps to exactly one terminal status."""
+
+    FINAL_RESPONSE = "final_response"
+    PROVIDER_FAILURE = "provider_failure"
+    INVALID_PROVIDER_RESPONSE = "invalid_provider_response"
+    INTERNAL_ERROR = "internal_error"
+    DEADLINE_EXCEEDED = "deadline_exceeded"
+    STEP_LIMIT = "step_limit"
+    PROVIDER_REQUEST_LIMIT = "provider_request_limit"
+    TOOL_CALL_LIMIT = "tool_call_limit"
+    TOKEN_LIMIT = "token_limit"  # noqa: S105 - enum label, not a credential
+    POLICY_DENIED = "policy_denied"
+    CANCELLED = "cancelled"
+
+    @property
+    def status(self) -> ExecutionStatus:
+        return _STATUS_BY_REASON[self]
+
+
+_STATUS_BY_REASON: dict[TerminationReason, ExecutionStatus] = {
+    TerminationReason.FINAL_RESPONSE: ExecutionStatus.SUCCEEDED,
+    TerminationReason.PROVIDER_FAILURE: ExecutionStatus.FAILED,
+    TerminationReason.INVALID_PROVIDER_RESPONSE: ExecutionStatus.FAILED,
+    TerminationReason.INTERNAL_ERROR: ExecutionStatus.FAILED,
+    TerminationReason.DEADLINE_EXCEEDED: ExecutionStatus.TIMED_OUT,
+    TerminationReason.STEP_LIMIT: ExecutionStatus.LIMIT_EXCEEDED,
+    TerminationReason.PROVIDER_REQUEST_LIMIT: ExecutionStatus.LIMIT_EXCEEDED,
+    TerminationReason.TOOL_CALL_LIMIT: ExecutionStatus.LIMIT_EXCEEDED,
+    TerminationReason.TOKEN_LIMIT: ExecutionStatus.LIMIT_EXCEEDED,
+    TerminationReason.POLICY_DENIED: ExecutionStatus.POLICY_DENIED,
+    TerminationReason.CANCELLED: ExecutionStatus.CANCELLED,
+}

@@ -5,7 +5,10 @@ from ai_agent_engineering.exceptions import (
     AgentEngineeringError,
     ConfigurationError,
     DuplicateToolError,
+    InvalidStateTransitionError,
+    ProviderAuthenticationError,
     ProviderError,
+    ProviderInvalidRequestError,
     ProviderTimeoutError,
     ToolExecutionError,
     ToolNotFoundError,
@@ -36,3 +39,21 @@ def test_error_info_conversion(
 
 def test_timeout_is_a_provider_error() -> None:
     assert issubclass(ProviderTimeoutError, ProviderError)
+
+
+@pytest.mark.parametrize("exc_type", [ProviderAuthenticationError, ProviderInvalidRequestError])
+def test_non_retryable_provider_errors(exc_type: type[ProviderError]) -> None:
+    error = exc_type("rejected")
+    assert isinstance(error, ProviderError)
+    assert not error.retryable
+    assert error.to_error_info().code is ErrorCode.PROVIDER
+
+
+def test_retryable_can_be_overridden_per_instance() -> None:
+    assert ProviderError("x", retryable=False).retryable is False
+    assert ProviderError("x").retryable is True
+    assert ProviderError.retryable is True
+
+
+def test_invalid_state_transition_error() -> None:
+    assert InvalidStateTransitionError("x").to_error_info().code is ErrorCode.INVALID_STATE
