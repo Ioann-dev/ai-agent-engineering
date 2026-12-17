@@ -51,6 +51,7 @@ from ai_agent_engineering.infrastructure._support import (
     build_tool_call,
     parse_arguments,
     reject_late_system_messages,
+    retry_after_seconds,
     safe_code,
     status_details,
 )
@@ -60,15 +61,18 @@ PROVIDER_KEY = "openai"
 _RETRYABLE_STATUSES = frozenset({500, 502, 503, 504})
 
 
-def build_request(request: LLMRequest, model: str) -> dict[str, Any]:
+def build_request(
+    request: LLMRequest, model: str, *, reasoning_state: str = "encrypted"
+) -> dict[str, Any]:
     """Convert a provider-independent request to ``responses.create`` keyword arguments."""
     system, rest = _split_system(request.messages)
     payload: dict[str, Any] = {
         "model": model,
-        "input": _convert_input(rest),
+        "input": _convert_input(rest, replay_reasoning=reasoning_state == "encrypted"),
         "store": False,
-        "include": ["reasoning.encrypted_content"],
     }
+    if reasoning_state == "encrypted":
+        payload["include"] = ["reasoning.encrypted_content"]
     if system:
         payload["instructions"] = "\n\n".join(system)
     if request.tools:
@@ -100,7 +104,7 @@ def _convert_tool(tool: ToolDefinition) -> dict[str, Any]:
     }
 
 
-def _convert_input(messages: Sequence[Message]) -> list[dict[str, Any]]:
+def _convert_input(messages: Sequence[Message], *, replay_reasoning: bool) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     for message in messages:
         if message.role is MessageRole.USER:
@@ -114,13 +118,14 @@ def _convert_input(messages: Sequence[Message]) -> list[dict[str, Any]]:
                 }
             )
         else:
-            items.extend(_convert_assistant(message))
+            items.extend(_convert_assistant(message, replay_reasoning))
     return items
 
 
-def _convert_assistant(message: Message) -> list[dict[str, Any]]:
+def _convert_assistant(message: Message, replay_reasoning: bool) -> list[dict[str, Any]]:
     state = message.provider_state.get(PROVIDER_KEY, {})
-    items: list[dict[str, Any]] = [thaw(item) for item in state.get("reasoning_items", ())]
+    stored = state.get("reasoning_items", ()) if replay_reasoning else ()
+    items: list[dict[str, Any]] = [thaw(item) for item in stored]
     if message.content:
         items.append({"role": "assistant", "content": message.content})
     items.extend(
@@ -135,12 +140,12 @@ def _convert_assistant(message: Message) -> list[dict[str, Any]]:
     return items
 
 
-def parse_response(response: Response) -> LLMResponse:
+def parse_response(response: Response, *, keep_reasoning: bool = True) -> LLMResponse:
     """Convert a Responses API result; anything off-contract raises a ProviderError."""
     usage, reported = _usage(response)
     known = usage if reported else None
     try:
-        return _parse(response, usage, reported, known)
+        return _parse(response, usage, reported, known, keep_reasoning)
     except ProviderError as error:
         if error.usage is None:
             error.usage = known
@@ -160,7 +165,11 @@ def _usage(response: Response) -> tuple[TokenUsage, bool]:
 
 
 def _parse(
-    response: Response, usage: TokenUsage, reported: bool, known: TokenUsage | None
+    response: Response,
+    usage: TokenUsage,
+    reported: bool,
+    known: TokenUsage | None,
+    keep_reasoning: bool,
 ) -> LLMResponse:
     truncated = _check_status(response, known)
     reasoning: list[dict[str, Any]] = []
@@ -168,7 +177,9 @@ def _parse(
     calls: list[ToolCall] = []
     for item in response.output:
         if item.type == "reasoning":
-            reasoning.append(item.model_dump(mode="json", exclude_none=True))
+            # Only items that carry encrypted content can be replayed statelessly.
+            if keep_reasoning and item.encrypted_content:
+                reasoning.append(item.model_dump(mode="json", exclude_none=True))
         elif item.type == "message":
             texts.extend(_message_text(part, known) for part in item.content)
         elif item.type == "function_call":
@@ -265,9 +276,20 @@ def _map_status(exc: openai.APIStatusError) -> ProviderError:
     if status == 429:
         if code == "insufficient_quota":
             return ProviderQuotaError("the OpenAI quota is exhausted", details=details)
-        return ProviderRateLimitError("OpenAI rate limit reached", details=details)
+        return ProviderRateLimitError(
+            "OpenAI rate limit reached",
+            details=details,
+            retry_after_seconds=retry_after_seconds(exc.response.headers),
+        )
     if status in _RETRYABLE_STATUSES:
-        return ProviderUnavailableError("OpenAI is temporarily unavailable", details=details)
+        # OpenAI documents Retry-After on 503 (temporary overload) as well as on 429.
+        return ProviderUnavailableError(
+            "OpenAI is temporarily unavailable",
+            details=details,
+            retry_after_seconds=retry_after_seconds(exc.response.headers)
+            if status == 503
+            else None,
+        )
     return ProviderError("OpenAI returned an unexpected error", details=details)
 
 
@@ -281,6 +303,7 @@ class OpenAIProvider:
 
     def __init__(self, config: OpenAIConfig, *, client: AsyncOpenAI | None = None) -> None:
         self._model = config.model
+        self._reasoning_state = config.reasoning_state
         self._owns_client = client is None
         self._client = client or AsyncOpenAI(
             api_key=config.api_key.get_secret_value(), max_retries=0
@@ -290,14 +313,14 @@ class OpenAIProvider:
         return f"OpenAIProvider(model={self._model!r})"
 
     async def complete(self, request: LLMRequest) -> LLMResponse:
-        payload = build_request(request, self._model)
+        payload = build_request(request, self._model, reasoning_state=self._reasoning_state)
         try:
             response = await self._client.responses.create(
                 **payload, timeout=request.timeout_seconds
             )
         except openai.OpenAIError as exc:
             raise map_error(exc) from None
-        return parse_response(response)
+        return parse_response(response, keep_reasoning=self._reasoning_state == "encrypted")
 
     async def aclose(self) -> None:
         if self._owns_client:

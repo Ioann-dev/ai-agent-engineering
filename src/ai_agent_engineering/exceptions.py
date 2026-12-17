@@ -59,9 +59,12 @@ class ProviderError(AgentEngineeringError):
         details: dict[str, str] | None = None,
         retryable: bool | None = None,
         usage: TokenUsage | None = None,
+        retry_after_seconds: float | None = None,
     ) -> None:
         super().__init__(message, details=details, retryable=retryable)
         self.usage = usage
+        self.retry_after_seconds = retry_after_seconds
+        """Server-requested minimum wait (a floor), from a documented ``Retry-After`` header."""
 
 
 class ProviderTimeoutError(ProviderError):
@@ -208,3 +211,43 @@ class ProviderInvalidRequestError(ProviderError):
 
 class InvalidStateTransitionError(AgentEngineeringError):
     code = ErrorCode.INVALID_STATE
+
+
+class WorkflowValidationError(AgentEngineeringError):
+    """A workflow or agent definition is invalid. ``problems`` lists every issue found."""
+
+    code = ErrorCode.WORKFLOW_INVALID
+
+    def __init__(self, problems: list[str]) -> None:
+        super().__init__(
+            f"invalid definition: {len(problems)} problem(s)", details={"first": problems[0]}
+        )
+        self.problems = tuple(problems)
+
+
+class DuplicateRegistrationError(AgentEngineeringError):
+    code = ErrorCode.REGISTRY_DUPLICATE
+
+
+class UnknownIdentifierError(AgentEngineeringError):
+    code = ErrorCode.REGISTRY_NOT_FOUND
+
+
+class TaskNotFoundError(AgentEngineeringError):
+    """Unknown, evicted or expired task."""
+
+    code = ErrorCode.TASK_NOT_FOUND
+
+
+class TaskCapacityError(AgentEngineeringError):
+    code = ErrorCode.TASK_CAPACITY
+
+
+class TaskManagerClosedError(AgentEngineeringError):
+    code = ErrorCode.TASK_CAPACITY
+
+
+class SessionBusyError(SessionError):
+    """Another execution currently holds this session."""
+
+    code = ErrorCode.SESSION_CONFLICT

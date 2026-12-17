@@ -36,7 +36,11 @@ def create_provider(
         _require(settings.openai_api_key, settings.openai_model, "OPENAI", "OpenAI")
         module = _load_adapter("openai_provider", "openai")
         config = OpenAIConfig.model_validate(
-            {"api_key": settings.openai_api_key, "model": settings.openai_model}
+            {
+                "api_key": settings.openai_api_key,
+                "model": settings.openai_model,
+                "reasoning_state": settings.openai_reasoning_state,
+            }
         )
         provider: LLMProvider = module.OpenAIProvider(config)
         return provider

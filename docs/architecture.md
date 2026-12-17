@@ -106,3 +106,41 @@ A turn is a user message plus everything up to the next user message. The contex
 ## Immutability
 
 Domain models are frozen, and nested JSON-like fields (`ToolCall.arguments`, `ToolResult.output`, schemas, `ErrorInfo.details`, `ExecutionContext.metadata`, `Message.provider_state`, event attributes) are copied on construction into read-only mappings and tuples (`domain/frozen.py`). Callers cannot alter a validated message through an alias; serialization produces plain dicts and lists. Tool implementations receive their own validated input model, not the frozen mapping.
+
+## Multi-agent orchestration (Phase 4)
+
+```
+AgentDefinition (trusted, immutable) ─▶ AgentRegistry ─▶ AgentExecutor ─▶ AgentRuntime (one per invocation)
+                                                            │  tools: restricted_to(allowed_tools)
+                                                            │  policy: allowlist = allowed_tools; approvals: trusted handler or deny
+                                                            ▼
+WorkflowDefinition ─▶ validate ─▶ WorkflowEngine ─▶ steps run as asyncio tasks ─▶ WorkflowResult
+                                       │ WorkflowBudget: reserve ─▶ run with capped limits ─▶ release actual usage
+                                       └ handoffs: untrusted data in the receiver's user message, with provenance
+```
+
+Responsibilities: the **registry** validates and freezes trusted configuration; the **executor** guarantees isolation (own context, own tools, own policy) and returns a typed result without transcript or provider state; the **engine** schedules, routes, enforces aggregate budgets and the deadline and cleans up; **tasks** and the **API** are outer layers and nothing below them imports them.
+
+Concurrency model: one event loop, no threads. Budget bookkeeping is synchronous between awaits, so reservations need no locks; a waiter uses an event that is replaced on every release, so wake-ups cannot be lost. A reservation caps an invocation's limits (steps, provider requests, tool calls, tokens, time); on any exit path (success, failure, cancellation) it is replaced by the usage actually observed through the runtime's read-only `observer` hook.
+
+Failure and cancellation: fail-fast. Cancelling `WorkflowEngine.run` cancels every step task and awaits them; a step that ignores cancellation and finishes anyway is still recorded and charged. Skipped steps (routing or join rules) are results, not failures.
+
+## Task manager and API (Phase 4)
+
+```
+HTTP request ─▶ RequestContextMiddleware ─▶ BodyLimitMiddleware ─▶ FastAPI router ─▶ AppServices
+ (request id,      (contains any exception,     (counts received      (auth dependency,   (registries, executor,
+  route-template    logs one line)               bytes; 413)           typed models)       engine, sessions, leases, TaskManager)
+  log line)
+POST …/run ─▶ [session lease] ─▶ TaskManager.submit ─▶ 202 + task id ─▶ GET /tasks/{id} ─▶ public result model
+```
+
+- **Public models are separate from domain models.** `api/mapping.py` is the only place internal results become responses, which is what keeps transcripts, tool data, provider state and instructions out of the API.
+- **Errors are sanitized at one boundary:** `ApiError` carries a fixed code and message; validation errors report locations and types only; unexpected exceptions become a fixed 500 inside the outermost middleware, so nothing escapes as a traceback body.
+- **Leases and versions:** a lease rejects a second writer before it starts; versioned appends remain the safety net. A lease is released by the task manager's finish callback, which also runs when a still-queued task is cancelled or the manager shuts down.
+- **Lifecycle:** services are created on startup and torn down on shutdown (tasks cancelled and awaited, providers closed); `/ready` reports 503 outside that window.
+- **Token authentication** hashes both the supplied and expected tokens to fixed-length digests before `hmac.compare_digest`, so timing does not depend on token length or content.
+
+## Provider reliability notes (Phase 4)
+
+`Retry-After` is read only where official documentation describes it (Anthropic 429, OpenAI 429 rate limits and 503 overload) and only as seconds; it is a floor for the runtime's own backoff, bounded by `max_retry_after_seconds` and by the overall deadline. SDK clients keep `max_retries=0`. OpenAI's `reasoning.encrypted_content` is requested and replayed only when `reasoning_state="encrypted"`. Real-provider interoperability remains unverified: no live request was made.

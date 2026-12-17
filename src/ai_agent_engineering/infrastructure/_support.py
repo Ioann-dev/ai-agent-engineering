@@ -1,6 +1,7 @@
 """Helpers shared by the provider adapters (no SDK imports)."""
 
 import json
+import math
 import re
 from collections.abc import Mapping
 from typing import Any
@@ -19,6 +20,22 @@ _SAFE_CODE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 def safe_code(value: object) -> str | None:
     """A short provider error identifier, only if it is safe to surface; else ``None``."""
     return value if isinstance(value, str) and _SAFE_CODE.fullmatch(value) else None
+
+
+def retry_after_seconds(headers: Mapping[str, str]) -> float | None:
+    """The documented ``Retry-After`` value in seconds, if present and sane.
+
+    Both providers document it as a number of seconds. Anything else (missing,
+    negative, non-numeric, not finite) is ignored rather than guessed at.
+    """
+    raw = headers.get("retry-after")
+    if raw is None:
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        return None
+    return value if math.isfinite(value) and value >= 0 else None
 
 
 def status_details(status: int | None, code: object = None) -> dict[str, str]:

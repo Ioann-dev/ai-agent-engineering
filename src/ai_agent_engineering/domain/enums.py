@@ -77,6 +77,15 @@ class ErrorCode(StrEnum):
     SESSION_CONFLICT = "session_conflict"
     SESSION_LIMIT = "session_limit_exceeded"
     SESSION_INVALID = "session_invalid"
+    WORKFLOW_INVALID = "workflow_invalid"
+    REGISTRY_DUPLICATE = "registry_duplicate"
+    REGISTRY_NOT_FOUND = "registry_not_found"
+    TASK_NOT_FOUND = "task_not_found"
+    TASK_CAPACITY = "task_capacity_exceeded"
+    WORKFLOW_BUDGET = "workflow_budget_exceeded"
+    HANDOFF_INVALID = "handoff_invalid"
+    WORKFLOW_STEP_FAILED = "workflow_step_failed"
+    INVALID_INPUT = "invalid_input"
 
 
 class TerminationReason(StrEnum):

@@ -163,3 +163,21 @@ def test_env_example_documents_provider_variables_without_real_values() -> None:
     for line in text.splitlines():
         if "API_KEY" in line:
             assert line.startswith("#") or line.endswith("="), line
+
+
+async def test_reasoning_state_setting_reaches_the_openai_adapter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("openai")
+    settings = _settings(
+        monkeypatch,
+        LLM_PROVIDER="openai",
+        OPENAI_API_KEY=KEY,
+        OPENAI_MODEL="m",
+        OPENAI_REASONING_STATE="none",
+    )
+    provider = create_provider(settings)
+    assert provider._reasoning_state == "none"  # type: ignore[attr-defined]
+    await close_provider(provider)
+    monkeypatch.delenv("AGENT_OPENAI_REASONING_STATE")
+    assert _settings(monkeypatch).openai_reasoning_state == "encrypted"  # the documented default

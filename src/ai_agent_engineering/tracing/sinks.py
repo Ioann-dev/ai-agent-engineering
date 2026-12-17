@@ -1,6 +1,7 @@
 """Pluggable event sinks."""
 
 from collections import deque
+from contextlib import suppress
 from typing import Protocol
 
 from ai_agent_engineering.tracing.events import ExecutionEvent
@@ -44,3 +45,15 @@ class InMemoryEventSink:
         if len(self._events) == self._events.maxlen:
             self._dropped += 1
         self._events.append(event)
+
+
+class FanOutEventSink:
+    """Forwards each event to several sinks. One failing sink never affects the others."""
+
+    def __init__(self, *sinks: EventSink) -> None:
+        self._sinks = sinks
+
+    def emit(self, event: ExecutionEvent) -> None:
+        for sink in self._sinks:
+            with suppress(Exception):
+                sink.emit(event)

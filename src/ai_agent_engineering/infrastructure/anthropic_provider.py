@@ -58,6 +58,7 @@ from ai_agent_engineering.exceptions import (
 from ai_agent_engineering.infrastructure._support import (
     build_tool_call,
     reject_late_system_messages,
+    retry_after_seconds,
     safe_code,
     status_details,
 )
@@ -262,7 +263,11 @@ def _map_status(exc: anthropic.APIStatusError) -> ProviderError:
     if status == 408:
         return ProviderTimeoutError("Anthropic reported a request timeout", details=details)
     if status == 429:
-        return ProviderRateLimitError("Anthropic rate limit reached", details=details)
+        return ProviderRateLimitError(
+            "Anthropic rate limit reached",
+            details=details,
+            retry_after_seconds=retry_after_seconds(exc.response.headers),
+        )
     if status in _RETRYABLE_STATUSES:
         return ProviderUnavailableError("Anthropic is temporarily unavailable", details=details)
     return ProviderError("Anthropic returned an unexpected error", details=details)

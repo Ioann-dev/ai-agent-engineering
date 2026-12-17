@@ -2,7 +2,7 @@
 
 A production-minded reference project for building AI agents in Python: typed domain models, an asynchronous runtime with tool calling, execution policies and budgets, provider adapters for OpenAI and Anthropic (optional), bounded session memory, deterministic context management, and automated tests. It is an independent engineering demonstration, not a commercial product.
 
-**Status: Phase 3 (real provider adapters, session memory, context management, reliability).** The base installation and every test and demonstration run offline, with no API keys, network access or paid services. The OpenAI and Anthropic adapters are optional extras that are tested against their real SDKs over a **mocked** HTTP transport; they have not been exercised against the live services (see [Verification](#verification)).
+**Status: Phase 4 (multi-agent orchestration, workflows, task management and an optional FastAPI service).** The base installation and every test and demonstration run offline, with no API keys, network access or paid services. The OpenAI and Anthropic adapters are optional extras tested against their real SDKs over a **mocked** HTTP transport only; they have not been exercised against the live services. The HTTP API is a **single-tenant, trusted-operator** service for local use and is not production-hardened (see [Security assumptions](#security-assumptions-and-limitations)).
 
 ## Technology stack
 
@@ -13,6 +13,7 @@ A production-minded reference project for building AI agents in Python: typed do
 | Configuration | Pydantic Settings |
 | Concurrency | `asyncio` |
 | Provider SDKs (optional extras) | `openai` (Responses API), `anthropic` (Messages API) |
+| HTTP API (optional extra) | FastAPI, uvicorn (served on localhost) |
 | Tests | pytest, pytest-asyncio, pytest-cov (90% minimum coverage), `httpx2` mock transport |
 | Lint and format | Ruff |
 | Type checking | mypy (strict, with the Pydantic plugin) |
@@ -32,18 +33,30 @@ Phase 3:
 - **Token budgets:** a pre-request output-token cap derived from the remaining budget, plus post-response enforcement that stops execution without running tools.
 - **Reliability:** provider errors are no longer retryable by default; plain tool exception text is no longer shown to the model; deeply immutable nested data; isolated fake-provider scripts (`fork()`).
 
+Phase 4:
+
+- **Multi-agent layer:** immutable `AgentDefinition`s (id, role instructions, tool allowlist, limits, provider key) in a validated `AgentRegistry`; `AgentExecutor` runs each invocation in an isolated context with only that agent's tools.
+- **Workflows:** typed DAG definitions validated before execution (cycles, unknown agents or steps, duplicate ids, invalid routing sources); `WorkflowEngine` runs sequential and parallel steps, deterministic conditional routing, explicit handoffs, deadlines and cancellation.
+- **Aggregate budgets:** a shared `WorkflowBudget` with reservations across steps, agent invocations, provider requests, tool calls, tokens and parallelism.
+- **Demonstration agents:** research, analysis and review agents with read-only tools and a stateless simulated model.
+- **Task manager:** bounded in-memory background tasks with cancellation, expiry, storage limits and shutdown cleanup.
+- **FastAPI service (optional):** token-authenticated sessions, agent and workflow runs as tasks, sanitized errors, body-size limits, OpenAPI.
+- **Observability:** allowlist-based structured JSON logging with request, workflow, agent and task correlation.
+- **Provider reliability:** bounded `Retry-After` handling for the documented cases; configurable OpenAI reasoning state.
+
 ## Architecture
 
 ```
-domain  <──  exceptions  <──  llm, tools, agents, tracing, context  <──  runtime, memory  <──  infrastructure / examples
-   ▲                                                                         ▲
-   └───────────────────────────── config ────────────────────────────────────┘
+domain <─ exceptions <─ llm, tools, tracing, context <─ runtime, memory <─ agents <─ workflow, tasks, demo <─ api (optional)
+   ▲                                                         ▲
+   └───────────────────────── config ────────────────────────┘     infrastructure: adapters and factory
 ```
 
 - `domain` has no project dependencies and holds all data models.
 - `llm`, `tools`, `agents`, `tracing`, `context` define contracts and pure logic (context trimming needs no provider).
 - `runtime` orchestrates a run; `memory` stores and replays conversations on top of it.
 - `infrastructure` holds adapters: fake/echo providers, the OpenAI and Anthropic adapters, and the provider factory. Adapters are the only modules that import an SDK, and they are imported lazily.
+- `agents` adds definitions, the registry and the executor on top of the runtime; `workflow` and `tasks` orchestrate agents and background work; `demo` wires example agents and a simulated model; `api` is the only package that imports FastAPI and is never imported by the others.
 - Dependencies point inward; there are no import cycles and no global mutable state. All collaborators (provider, registry, policy, sink, context manager, clock, sleep) are injected.
 
 See [docs/architecture.md](docs/architecture.md) for details.
@@ -214,11 +227,170 @@ Adapters normalize SDK failures. Only transient conditions are retryable; **anyt
 | Refusal or content filter | `ProviderRefusalError` | no |
 | Other statuses (e.g. 501, 409), key-management errors, unknown SDK errors, any non-SDK exception | `ProviderError` | no |
 
-Raw provider response bodies are never copied into errors; only the status code and a short, pattern-checked provider code are kept.
+**Retry-After.** Where the providers document it (Anthropic 429; OpenAI 429 rate limits and 503 overload), the header's seconds value is carried on the error as a floor: the runtime waits `max(backoff, Retry-After)`, never longer than the remaining execution deadline, and stops retrying instead of waiting if the hint exceeds `RetryPolicy.max_retry_after_seconds` (30 s). Missing, non-numeric, negative or HTTP-date values are ignored, billing and quota 429s are never retried, and the runtime still owns every retry. Raw provider response bodies are never copied into errors; only the status code and a short, pattern-checked provider code are kept.
 
 ### Cancellation
 
 Cancellation is cooperative: `CancelledError` is recorded and re-raised, which cannot stop blocking or cancellation-resistant code inside a provider or tool.
+
+## Multi-agent orchestration
+
+### Agents
+
+An `AgentDefinition` is **trusted application configuration**, validated and immutable: `id`, `name`, `description`, role `instructions` (sent only as the system message), `allowed_tools`, per-agent `ExecutionLimits`, and a `provider` key resolved by the executor's provider factory (credentials never live in a definition). Neither a model nor an API client can create or change one. `AgentRegistry` rejects duplicate ids and tools that are not registered, and can be frozen after startup.
+
+`AgentExecutor` builds a fresh runtime for each invocation with: a tool registry containing **only** the agent's allowed tools (the model is never even offered others), a policy allowlisting the same set, the agent's own message history, and `AgentResult` as its typed output (no transcript, tool results or provider state). Side-effecting tools stay denied unless a *trusted* `ApprovalHandler` is passed to the executor by application code; the demo workflows and the API register none.
+
+### Workflow definitions and execution
+
+```
+WorkflowDefinition ──validate──▶ engine ──▶ steps (DAG)
+  steps: id, agent_id, instruction (trusted), depends_on, receives, include_input,
+         condition (deterministic predicate on one dependency), join (all | any)
+  limits: WorkflowLimits (aggregate budgets, max_parallel, deadline, max_handoff_bytes)
+  output_steps: the first one that succeeded provides the final output
+```
+
+```
+ research ──────────────▶ analyze ──▶ review ──┬─ starts_with "APPROVED" ─▶ publish
+ (independent steps run concurrently,          └─ starts_with "REJECTED" ─▶ supplement
+  up to max_parallel)
+```
+
+Rules: a step starts when all dependencies are finished; ready steps start in definition order. A step is **skipped** when its join rule is unmet or its routing condition is false (`all`: every dependency must have succeeded; `any`: at least one). Conditions are plain predicates (`equals`, `contains`, `not_contains`, `starts_with`) on the stripped, case-sensitive output of a dependency; there is no expression language and nothing is evaluated. A model's output can therefore only choose between branches the author declared; it cannot name a destination, add a step or pick an agent. Definitions are checked before running: duplicate step ids, unknown agents, unknown/self/repeated dependencies, handoff or routing sources that are not dependencies, unknown output steps and **cycles** are rejected, so recursion and unbounded delegation are impossible by construction.
+
+Failure policy is fail-fast: a failed step, an exhausted budget, an invalid handoff or the workflow deadline cancels running steps and reports unstarted ones as `not_run`. **The engine never retries a workflow or a completed step.** Cancelling the task that runs a workflow cancels every step, charges the usage already known, and leaves no child tasks behind.
+
+### Handoffs and trust
+
+A handoff is explicit: a step lists the dependencies it `receives`, and the workflow input is shared only with steps that set `include_input`. Upstream output is delivered inside a marked `<untrusted-data>` block of the receiver's **user** message (delimiter look-alikes in the payload are neutralized); it never enters system instructions and never changes the receiver's agent, tools or limits. Each `Handoff` record carries the workflow, run and correlation ids and a `Provenance` (source step, agent, execution id, `trust="untrusted_model_output"`). Payloads over `max_handoff_bytes` fail the workflow instead of being truncated, and the assembled step input is bounded.
+
+### Aggregate budgets
+
+`WorkflowBudget` bounds total runtime steps, agent invocations, provider requests, attempted tool calls (rejected ones included), reported tokens, parallelism and wall-clock time. Each invocation first **reserves** a slice of what is neither used nor reserved and runs with limits capped to it, so parallel invocations cannot spend the same remainder. If peers hold all of a resource, the next invocation waits for a release; if none do, it fails with a workflow limit error. On completion, failure or cancellation the reservation is replaced by the usage actually known (live counters are read even when a run is cancelled); missing usage is never estimated. An agent hitting a cap that came from the workflow budget ends the workflow as `limit_exceeded`; hitting its own limit is an ordinary step failure.
+
+Limitations: token accounting stays retrospective. A reservation bounds an agent only through its own checks (pre-request estimate plus post-response enforcement), so one response can overshoot a reservation before it is caught; the engine then stops the workflow and records the actual figure. The pre-request estimate counts tool definitions, so very small workflow budgets are refused early.
+
+## Task management
+
+`TaskManager` is a **bounded, single-process, in-memory demonstration component, not a durable job queue**: tasks are lost on restart, nothing is retried, and nothing is shared between processes.
+
+```
+          submit                 slot free                    work returns
+PENDING ──────────▶ (queued) ───────────▶ RUNNING ─┬──────────────────────▶ SUCCEEDED
+   │                                         │      ├─ work reports failure ─▶ FAILED (result kept)
+   │                                         │      └─ unexpected exception ─▶ FAILED (sanitized)
+   └──────── cancel ─────────────────────────┴──────── cancel ──────────────▶ CANCELLED
+```
+
+At most `max_active` run and `max_queued` wait; further submissions get a capacity error. Finished tasks expire after `result_ttl_seconds` and at most `max_stored_results` are kept (oldest finished first); a pending or running task is never evicted. The manager owns every asyncio task it creates: `cancel` and `shutdown` cancel and await them. A task has exactly one terminal state: when cancellation races with completion, the first outcome the task observes wins and every reader sees it. `shutdown` returns the number of tasks that ignored cancellation (cooperative cancellation cannot stop blocking or cancellation-resistant code).
+
+## HTTP API (optional)
+
+Install the extra and serve on localhost:
+
+```bash
+uv sync --extra api
+export AGENT_API_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+uv run python -m ai_agent_engineering.api          # binds 127.0.0.1:8000
+```
+
+The default application uses the simulated demo agents, so it needs no provider credentials. Setting `AGENT_LLM_PROVIDER=openai|anthropic` (with key and model) makes that provider serve the demo agents instead; that path is unverified against the live services.
+
+### Access model
+
+**Single-tenant, trusted-operator.** One server-configured bearer token grants full access to every agent, workflow, session and task. There are no users, roles or per-tenant isolation. Session ids are lookup keys, **not credentials**: any token holder can read or delete any session. Do not expose this service publicly.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `AGENT_API_TOKEN` | none (required, 16-256 chars) | Bearer token. Compared in constant time. Never logged or returned. |
+| `AGENT_API_HOST` / `AGENT_API_PORT` | `127.0.0.1` / `8000` | Bind address. A non-loopback host additionally requires `AGENT_API_ALLOW_REMOTE_BIND=true`. |
+| `AGENT_API_MAX_BODY_BYTES` | `16384` | Request body limit, counted on the bytes actually received. |
+| `AGENT_API_DOCS_ENABLED` | `false` | Serve `/docs`, `/redoc`, `/openapi.json` (unauthenticated; no secrets). |
+| `AGENT_API_MAX_ACTIVE_TASKS`, `_MAX_QUEUED_TASKS`, `_MAX_STORED_RESULTS`, `_RESULT_TTL_SECONDS` | `4`, `16`, `200`, `900` | Task bounds. |
+
+CORS is not enabled. Execution limits, instructions, tools, providers and workflow definitions are server-side only; request bodies reject unknown fields, so clients cannot supply them.
+
+### Endpoints
+
+| Method and path | Auth | Success | Notes |
+| --- | --- | --- | --- |
+| `GET /health` | no | 200 `{"status":"ok"}` | Liveness; nothing else. |
+| `GET /ready` | no | 200 or 503 | `{"status":"ready"}` or `{"status":"not_ready"}`; 503 before startup completes and during shutdown. |
+| `GET /api/v1/agents` | yes | 200 | id, name, description, allowed tool names (never instructions or limits). |
+| `GET /api/v1/workflows` | yes | 200 | id, name, description, steps (id, agent, dependencies). |
+| `POST /api/v1/sessions` | yes | 201 | `{"session_id","version","message_count"}`; 429 at capacity. |
+| `GET /api/v1/sessions/{id}` | yes | 200 | Metadata only; history is never returned. 404 if unknown or expired. |
+| `DELETE /api/v1/sessions/{id}` | yes | 204 | 404 if unknown. |
+| `POST /api/v1/agents/{agent_id}/run` | yes | 202 + `Location` | Body `{"input","session_id"?}`. 404 unknown agent or session, 409 session in use, 429 task capacity. |
+| `POST /api/v1/workflows/{workflow_id}/run` | yes | 202 + `Location` | Body `{"input"}`. 404, 429. |
+| `GET /api/v1/tasks/{task_id}` | yes | 200 | Status and, when finished, the result. 404 if unknown or expired. |
+| `POST /api/v1/tasks/{task_id}/cancel` | yes | 200 | Cancels and returns the task; a finished task is returned unchanged. |
+
+Other statuses: `401` (with `WWW-Authenticate: Bearer`), `413` body too large, `422` validation (field locations and error types only; rejected input is never echoed), `500` generic. Execution failures are **not** HTTP errors: the task finishes as `failed` with a sanitized error code. Every response carries `X-Request-ID` (a valid client-supplied id is echoed, otherwise one is generated); error bodies include it.
+
+### Examples
+
+```bash
+TOKEN=...   # the value of AGENT_API_TOKEN
+curl -s -X POST localhost:8000/api/v1/sessions -H "Authorization: Bearer $TOKEN"
+# 201 {"session_id":"9EjmY0g3-YLFL6J1Wz4MzQ","version":0,"message_count":0}
+
+curl -s -X POST localhost:8000/api/v1/agents/research/run -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"input":"What is a deadline?","session_id":"9EjmY0g3-YLFL6J1Wz4MzQ"}'
+# 202 {"task_id":"7f26d06b...","kind":"agent","status":"pending"}   Location: /api/v1/tasks/7f26d06b...
+
+curl -s localhost:8000/api/v1/tasks/7f26d06b... -H "Authorization: Bearer $TOKEN"
+```
+
+```json
+{
+  "task_id": "7f26d06ba2ea42489863c19018be41c6", "kind": "agent", "status": "succeeded",
+  "created_at": "2026-12-17T12:26:21.348091Z", "started_at": "2026-12-17T12:26:21.348462Z",
+  "finished_at": "2026-12-17T12:26:21.349390Z", "request_id": "6cd429acdd164d30a75f83746ccf5e2f",
+  "result": {
+    "result_type": "agent", "agent_id": "research", "status": "succeeded",
+    "termination_reason": "final_response",
+    "output": "RESEARCH term=deadline: An absolute point in time after which work is abandoned.",
+    "error": null,
+    "usage": {"prompt_tokens": 74, "completion_tokens": 14, "total_tokens": 88},
+    "stats": {"steps": 2, "provider_requests": 2, "provider_retries": 0, "tool_calls_attempted": 1,
+              "tool_calls_succeeded": 1, "tool_calls_failed": 0, "tool_calls_denied": 0,
+              "elapsed_seconds": 0.0007},
+    "session": {"session_id": "9EjmY0g3-YLFL6J1Wz4MzQ", "version": 1, "persisted": true}
+  },
+  "error": null
+}
+```
+
+Errors share one shape:
+
+```json
+{"error": {"code": "validation_error", "message": "The request is invalid: body.system (extra_forbidden)", "request_id": "3afe7ad8..."}}
+{"error": {"code": "unauthorized", "message": "Missing or invalid credentials.", "request_id": "0026b023..."}}
+```
+
+### Session consistency
+
+Before returning 202, a run that names a `session_id` takes a per-session **lease**; a second run on the same session is rejected with `409 session_busy` before it does any work. The lease is released when the task finishes, fails, is cancelled or is rejected for capacity. Versioned storage remains the safety net: a turn is saved only if the session is unchanged and still exists, so deleting or expiring a session during execution can never resurrect it (the task fails with `session_not_found`), a conflicting write fails the task with `session_conflict`, and a completed execution is never repeated automatically. Only successful turns are stored.
+
+### OpenAPI
+
+Set `AGENT_API_DOCS_ENABLED=true`, then open `http://127.0.0.1:8000/docs` (or fetch `/openapi.json`). The schema documents bearer authentication, request models (`additionalProperties: false`, length limits), the 201/202/204 responses and the error model. Programmatically: `create_app(settings).openapi()`.
+
+### Offline quick start
+
+```bash
+uv sync                                            # everything needed for tests and demos
+uv run python examples/multi_agent_demo.py         # sequential, parallel, handoff, routing, cancellation, budget
+uv run python examples/api_demo.py                 # starts the real API on 127.0.0.1 and calls it over HTTP
+```
+
+`api_demo.py` needs the API extra plus `httpx2` (installed with the dev group or either provider extra) and generates a throwaway token it never prints.
+
+## Observability
+
+Logging goes through `StructuredLogger`: only fields on a fixed allowlist (`request_id`, `correlation_id`, `workflow_id`, `run_id`, `step_id`, `agent_id`, `execution_id`, `task_id`, `status`, durations, counters, error categories) are emitted, and only as numbers, booleans or short identifier-like strings. Free text cannot pass the filter, so prompts, histories, request bodies, tool data, provider state and credentials are never logged. HTTP logs use the matched **route template**, never headers, query strings or raw paths. A failure inside logging is swallowed and cannot change a result or a permission decision. Nothing is configured by default; `configure_json_logging()` (used by `python -m ai_agent_engineering.api`) attaches a JSON handler. Correlation flows request id, task, workflow run, step and agent execution events.
 
 ## Directory structure
 
@@ -226,19 +398,23 @@ Cancellation is cooperative: `CancelledError` is recorded and re-raised, which c
 src/ai_agent_engineering/
 ├── domain/           # models, enums, immutable containers (frozen.py), report
 ├── context/          # conversation structure rules, token estimation, ContextManager
-├── memory/           # SessionStore protocol, InMemorySessionStore, ConversationRunner
-├── agents/           # Agent protocol
+├── memory/           # sessions: store, ConversationRunner, per-session leases
+├── agents/           # Agent protocol, AgentDefinition, AgentRegistry, AgentExecutor
+├── workflow/         # definitions, validation, WorkflowBudget, WorkflowEngine, registry
+├── tasks/            # TaskManager (bounded in-memory background tasks)
+├── demo/             # demonstration agents, workflows and the simulated model
+├── api/              # optional FastAPI app: settings, security, middleware, routes, models
 ├── llm/              # LLMProvider protocol, request/response, provider configs
 ├── tools/            # Tool base class, ToolRegistry, builtin/ demonstration tools
 ├── runtime/          # AgentRuntime, ToolExecutor, ToolPolicy, budget, state, retry, tracer
-├── tracing/          # execution events and sinks
+├── tracing/          # execution events, sinks, structured logging
 ├── infrastructure/   # fake/echo providers, OpenAI + Anthropic adapters, provider factory
 ├── config.py         # Settings and load_settings
 └── exceptions.py     # typed exceptions
-examples/             # offline_demo.py, session_memory_demo.py, live_provider.py (opt-in)
+examples/             # offline_demo, session_memory_demo, multi_agent_demo, api_demo, live_provider (opt-in)
 docs/                 # architecture notes
 tests/unit/           # deterministic unit tests
-tests/integration/    # offline workflows, incl. real SDKs over mocked HTTP
+tests/integration/    # offline workflows, real SDKs over mocked HTTP, real ASGI and loopback-socket tests
 ```
 
 ## Installation
@@ -256,6 +432,8 @@ The **base package** depends only on `pydantic` and `pydantic-settings`. To use 
 pip install 'ai-agent-engineering[openai]'       # or: uv sync --extra openai
 pip install 'ai-agent-engineering[anthropic]'    # or: uv sync --extra anthropic
 ```
+
+The HTTP API needs `pip install 'ai-agent-engineering[api]'` (FastAPI and uvicorn).
 
 Without an extra, selecting that provider fails with a message naming the extra to install; everything else keeps working.
 
@@ -366,6 +544,8 @@ asyncio.run(main())
 
 ```bash
 uv run python examples/offline_demo.py          # tool calling and a denied side-effecting tool
+uv run python examples/multi_agent_demo.py      # multi-agent workflows (see above)
+uv run python examples/api_demo.py              # real local API server plus HTTP client
 uv run python examples/session_memory_demo.py   # provider selection, multi-turn memory, session
                                                 # isolation, context trimming, token budget exhaustion
 ```
@@ -394,6 +574,8 @@ uv run mypy
 uv run pytest          # unit + integration tests; coverage fails below 90%
 uv run python examples/offline_demo.py
 uv run python examples/session_memory_demo.py
+uv run python examples/multi_agent_demo.py
+uv run python examples/api_demo.py
 uv build               # sdist and wheel into dist/
 ```
 
@@ -411,6 +593,10 @@ Without the extras installed, the SDK-dependent tests are skipped (`importorskip
 
 ## Security assumptions and limitations
 
+- **API:** single-tenant, trusted operator; one shared bearer token (constant-time comparison, never logged). Not multi-tenant; no rate limiting beyond bounded task queues; no TLS (terminate it in front, or keep it on loopback); no CORS, and tokens are not cookies. Session ids are not credentials. Responses never include transcripts, tool arguments or results, provider state, system instructions, approval arguments or exception text.
+- **Request bodies** are counted on the bytes actually received (not only `Content-Length`); uvicorn additionally enforces declared framing. Task, session and body limits bound memory, but there is no per-client quota.
+- **Agents and workflows** are trusted configuration. Agent output is untrusted data wherever it flows; handoffs never widen tools or limits; tools remain trusted application code and the policy layer is not an operating-system sandbox.
+
 - **Registered tools are trusted application code.** The policy layer decides whether a model-requested call may reach a tool; it is **not an operating-system sandbox** and does not restrict what a tool does once invoked.
 - **Cancellation and timeouts are cooperative** and cannot forcibly stop blocking or cancellation-resistant code.
 - **Plain tool exceptions are masked.** Only `PublicToolError` text reaches the model; its author must guarantee it is safe. Use `ToolModel` for tool input models so unknown arguments are rejected.
@@ -419,11 +605,21 @@ Without the extras installed, the SDK-dependent tests are skipped (`importorskip
 
 ## Current limitations
 
+- **Orchestration:** the task manager and sessions are single-process and in-memory; there is no durable queue, no distributed workers and no persistence. Workflows are static DAGs with fail-fast semantics; there is no human approval step, dynamic delegation or sub-workflow. Parallel agents share one event loop (CPU-bound tools block it).
+- **API:** one token for everyone, localhost-oriented, no streaming, no per-client rate limits or quotas, no audit log beyond structured logs. The demo agents' answers come from a rule-based simulation unless a live provider is explicitly selected (unverified).
+
 - Live provider adapters are untested against the real services (see Verification); OpenAI/Anthropic features beyond text and function tools (streaming, images, hosted tools, caching controls, thinking configuration) are not supported.
 - Sessions are in-memory and single-process; there is no persistence, sharing between processes, or summarization of dropped context.
 - The runtime is sequential and single-agent; there is no concurrent tool execution.
 - No Retry-After handling; backoff is fixed exponential without jitter.
 - No HTTP API, containerization or CI.
+
+## Upgrade notes (Phase 3 to Phase 4)
+
+- `ProviderError` gained `retry_after_seconds`; `RetryPolicy` gained `max_retry_after_seconds`; `AgentRuntime.execute` gained an optional read-only `observer` for live budget counters.
+- `OpenAIConfig` gained `reasoning_state` (`encrypted` default; `none` stops requesting `reasoning.encrypted_content` and replaying reasoning items). Reasoning items without encrypted content are no longer stored, because they cannot be replayed statelessly.
+- `ToolRegistry.restricted_to(names)` and new exceptions and error codes were added; the `agents` package now exports definitions, registry and executor in addition to the `Agent` protocol.
+- New optional extra `api` (FastAPI, uvicorn); the base dependencies are unchanged.
 
 ## Upgrade notes (Phase 2 to Phase 3)
 
@@ -438,13 +634,12 @@ Intentional behavior changes:
 
 ## Roadmap
 
-Implemented: Phases 1 to 3.
+Implemented: Phases 1 to 4.
 
 Planned, not implemented:
 
-4. Live interoperability verification of the adapters with authorized credentials; streaming; structured logging; Retry-After handling.
-5. Persistent and shared memory backends, retrieval.
-6. Multi-agent orchestration.
-7. HTTP API, containerization, and CI.
+5. Live interoperability verification of the adapters with authorized credentials; streaming responses and endpoints; durable, shared session and task backends; per-client authentication, quotas and rate limits; metrics and tracing export.
+6. Retrieval and richer memory (summarization); human-in-the-loop approval workflows.
+7. Containerization, deployment infrastructure and CI.
 
 Copyright © 2026 Ioann Serediuk.

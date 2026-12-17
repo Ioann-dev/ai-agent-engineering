@@ -29,6 +29,7 @@ class Settings(BaseSettings):
     """``fake`` is the default; the others must be selected explicitly and configured."""
     openai_api_key: SecretStr | None = Field(default=None, min_length=1)
     openai_model: str | None = Field(default=None, pattern=MODEL_ID_PATTERN)
+    openai_reasoning_state: Literal["encrypted", "none"] = "encrypted"
     anthropic_api_key: SecretStr | None = Field(default=None, min_length=1)
     anthropic_model: str | None = Field(default=None, pattern=MODEL_ID_PATTERN)
     max_steps: int = Field(default=10, ge=1, le=100)

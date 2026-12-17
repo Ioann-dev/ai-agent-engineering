@@ -77,9 +77,22 @@ class AgentRuntime:
     async def run(self, request: AgentRequest) -> AgentResponse:
         return (await self.execute(request)).response
 
-    async def execute(self, request: AgentRequest) -> ExecutionReport:
+    async def execute(
+        self,
+        request: AgentRequest,
+        *,
+        observer: Callable[[ExecutionBudget], None] | None = None,
+    ) -> ExecutionReport:
+        """Run a request.
+
+        ``observer`` receives this execution's live budget object right after creation, so a
+        caller (for example the workflow engine) can read the usage counters even if the
+        execution is cancelled and no report is produced. It must only read.
+        """
         limits = request.context.limits
         budget = ExecutionBudget(limits, clock=self._clock)
+        if observer is not None:
+            observer(budget)
         execution_id = uuid4().hex
         state = ExecutionState(execution_id, request.context.request_id, request.messages)
         tracer = ExecutionTracer(self._sink, execution_id, budget)
@@ -186,8 +199,16 @@ class AgentRuntime:
                     details={"attempts": str(retries + 1)},
                 )
             retries += 1
+            delay = self._retry.delay_with_server_hint(retries, outcome.retry_after_seconds)
+            if delay is None:
+                raise ExecutionAborted(
+                    TerminationReason.PROVIDER_FAILURE,
+                    outcome.code,
+                    _PROVIDER_FAILED,
+                    retryable=True,
+                    details={"attempts": str(retries), "retry_after": "exceeds_limit"},
+                )
             budget.record_retry()
-            delay = self._retry.delay_for(retries)
             tracer.emit(EventType.RETRY_SCHEDULED, retry=retries, delay_seconds=delay)
             if delay >= budget.remaining_time():
                 raise budget.deadline_exceeded()

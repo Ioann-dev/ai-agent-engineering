@@ -1,5 +1,6 @@
 """Tool registry: registration, lookup and validated execution."""
 
+from collections.abc import Iterable
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
@@ -39,6 +40,17 @@ class ToolRegistry:
             return self._tools[name]
         except KeyError:
             raise ToolNotFoundError(f"unknown tool '{name}'", details={"tool": name}) from None
+
+    def restricted_to(self, names: Iterable[str]) -> "ToolRegistry":
+        """A new registry holding only the named tools (the same tool objects).
+
+        Used to give each agent exactly its permitted tools: the model is never
+        even offered the others. Unknown names raise ``ToolNotFoundError``.
+        """
+        subset = ToolRegistry()
+        for name in sorted(set(names)):
+            subset.register(self.get(name))
+        return subset
 
     def definitions(self) -> tuple[ToolDefinition, ...]:
         """Definitions of all registered tools, sorted by name."""
