@@ -2,6 +2,7 @@
 
 import ast
 import re
+import tomllib
 from pathlib import Path
 from typing import ClassVar
 
@@ -119,6 +120,7 @@ class TestWorkflows:
             "uv build",
             "core_install_check.py",
             "api_smoke.py",
+            "container_verify.py",
             "actionlint",
         ):
             assert needle in text, needle
@@ -307,3 +309,140 @@ class TestDocumentation:
             "private vulnerability reporting",
         ):
             assert phrase in lowered
+
+
+class TestSecuritySuppressions:
+    """Every static-analysis suppression is explicit, specific and reviewed."""
+
+    APPROVED: ClassVar[set[tuple[str, str]]] = {
+        ("src/ai_agent_engineering/api/healthcheck.py", "B310"),
+        ("src/ai_agent_engineering/domain/enums.py", "B105"),
+        ("src/ai_agent_engineering/evaluation/fixtures.py", "B105"),
+        ("scripts/api_smoke.py", "B404"),
+        ("scripts/api_smoke.py", "B310"),
+        ("scripts/api_smoke.py", "B603"),
+        ("scripts/container_verify.py", "B404"),
+        ("scripts/container_verify.py", "B603"),
+        ("scripts/container_verify.py", "B607"),
+        ("scripts/container_verify.py", "B108"),
+        ("tests/security/test_forwarded_headers.py", "B404"),
+        ("tests/security/test_forwarded_headers.py", "B603"),
+        ("tests/security/test_forwarded_headers.py", "B310"),
+        ("tests/security/test_forwarded_headers.py", "B105"),
+        ("tests/security/test_gitleaks_scope.py", "B404"),
+        ("tests/security/test_gitleaks_scope.py", "B603"),
+    }
+
+    def _suppressions(self) -> set[tuple[str, str]]:
+        found: set[tuple[str, str]] = set()
+        for folder in ("src", "scripts", "benchmarks", "examples", "tests"):
+            for path in (ROOT / folder).rglob("*.py"):
+                if path.name == "test_repository_hygiene.py":
+                    continue
+                for line in path.read_text().splitlines():
+                    marker = re.search(r"#\s*nosec\b(.*)$", line)
+                    if marker:
+                        ids = re.findall(r"B\d{3}", marker.group(1))
+                        assert ids, f"bare nosec in {path}: {line.strip()}"
+                        found.update((str(path.relative_to(ROOT)), i) for i in ids)
+        return found
+
+    def test_only_reviewed_nosec_suppressions_exist_and_none_is_blanket(self) -> None:
+        assert self._suppressions() == self.APPROVED
+
+    def test_ruff_security_rules_are_enabled_and_not_ignored_globally(self) -> None:
+        text = (ROOT / "pyproject.toml").read_text()
+        assert '"S"' in text
+        assert re.search(r"^ignore\s*=", text, flags=re.M) is None
+
+
+class TestContainerConfiguration:
+    DOCKERFILE = ROOT / "Dockerfile"
+
+    def _from_lines(self) -> list[str]:
+        return [
+            line
+            for line in self.DOCKERFILE.read_text().splitlines()
+            if line.startswith(("FROM ", "ARG PYTHON_IMAGE", "ARG UV_IMAGE"))
+        ]
+
+    def test_base_images_are_pinned_by_digest(self) -> None:
+        text = self.DOCKERFILE.read_text()
+        for name in ("PYTHON_IMAGE", "UV_IMAGE"):
+            assert re.search(rf"^ARG {name}=\S+@sha256:[0-9a-f]{{64}}$", text, flags=re.M), name
+        for line in self._from_lines():
+            if line.startswith("FROM "):
+                assert re.match(r"FROM \$\{(PYTHON|UV)_IMAGE\}( AS \w+)?$", line), line
+
+    def test_the_image_is_built_from_the_lockfile_without_dev_dependencies_or_secrets(self) -> None:
+        text = self.DOCKERFILE.read_text()
+        assert text.count("--locked") >= 2
+        assert text.count("--no-dev") >= 2
+        assert "uv sync" in text
+        assert not re.search(r"^(ADD|COPY)\s+\.\s", text, flags=re.M), (
+            "never copy the whole context"
+        )
+        assert not re.search(r"\bADD\s+https?://", text)
+        assert not re.search(r"^ENV\s+\S*(TOKEN|SECRET|PASSWORD|API_KEY)\S*=", text, flags=re.M)
+        assert not re.search(r"^ARG\s+\S*(TOKEN|SECRET|PASSWORD|API_KEY)", text, flags=re.M)
+
+    def test_the_final_stage_is_non_root_with_a_healthcheck_and_exec_form_command(self) -> None:
+        final = self.DOCKERFILE.read_text().split("AS runtime", 1)[1]
+        assert re.search(r"^USER 10001:10001$", final, flags=re.M)
+        assert "HEALTHCHECK" in final
+        assert re.search(r'^CMD \["python", "-m", "ai_agent_engineering.api"\]$', final, flags=re.M)
+        assert "STOPSIGNAL SIGTERM" in final
+        assert "AGENT_API_TOKEN" not in re.sub(r"#.*", "", final)
+
+    def test_dockerignore_denies_everything_by_default(self) -> None:
+        lines = [
+            line.strip()
+            for line in (ROOT / ".dockerignore").read_text().splitlines()
+            if line.strip() and not line.startswith("#")
+        ]
+        assert lines[0] == "**"
+        allowed = {line for line in lines if line.startswith("!")}
+        assert allowed == {"!pyproject.toml", "!uv.lock", "!README.md", "!src/", "!src/**"}
+
+    def test_compose_publishes_on_loopback_only_and_hardens_the_container(self) -> None:
+        text = _text(ROOT / "compose.yaml")
+        active = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+        assert re.search(r'- "127\.0\.0\.1:\$\{AGENT_API_HOST_PORT:-8000\}:8000"', active)
+        assert not re.search(
+            r'- "(0\.0\.0\.0:)?\$?\{?[\w:-]*\}?:?\d+:\d+"', active.replace("127.0.0.1:", "X")
+        )
+        assert "read_only: true" in active
+        assert "cap_drop: [ALL]" in active
+        assert "no-new-privileges:true" in active
+        assert "AGENT_LLM_PROVIDER: fake" in active
+        assert "AGENT_API_TOKEN: ${AGENT_API_TOKEN:?" in active
+        assert "privileged" not in active
+        assert "network_mode: host" not in active
+        assert "volumes:" not in active, "no host paths are mounted"
+        assert "replicas" not in active, "sessions and tasks are in memory: one process only"
+
+
+class TestVersioning:
+    def test_package_metadata_runtime_version_and_changelog_agree(self) -> None:
+        from ai_agent_engineering import __version__
+
+        pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text())
+        assert pyproject["project"]["version"] == __version__
+        changelog = (ROOT / "CHANGELOG.md").read_text()
+        headings = re.findall(r"^## \[([^\]]+)\]", changelog, flags=re.M)
+        assert headings[0] == "Unreleased" or headings[0] == __version__
+        assert __version__ in headings
+        assert re.fullmatch(r"\d+\.\d+\.\d+", __version__)
+
+    def test_the_lockfile_records_the_current_project_version(self) -> None:
+        from ai_agent_engineering import __version__
+
+        lock = tomllib.loads((ROOT / "uv.lock").read_text())
+        project = next(p for p in lock["package"] if p["name"] == "ai-agent-engineering")
+        assert project["version"] == __version__
+
+    def test_no_invented_publication_date_or_license_is_asserted(self) -> None:
+        changelog = (ROOT / "CHANGELOG.md").read_text()
+        assert not re.search(r"^## \[1\.0\.0\] - \d{4}-\d{2}-\d{2}", changelog, flags=re.M)
+        assert not (ROOT / "LICENSE").exists()
+        assert "Copyright © 2026 Ioann Serediuk" in (ROOT / "README.md").read_text()

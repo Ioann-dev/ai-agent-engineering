@@ -1,0 +1,52 @@
+# Local development and demonstration only. NOT a production deployment.
+#
+#   export AGENT_API_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+#   docker compose up --build
+#
+# The token has no default and is never stored in this file or in the image.
+name: ai-agent-engineering
+
+services:
+  api:
+    build:
+      context: .
+      # Optional live-provider SDKs (still unused unless you also configure a provider):
+      #   args:
+      #     PROVIDER_EXTRAS: "openai anthropic"
+    image: ai-agent-engineering:local
+    # Required: compose refuses to start when it is unset or empty.
+    environment:
+      AGENT_API_TOKEN: ${AGENT_API_TOKEN:?Set AGENT_API_TOKEN (see the comment at the top of compose.yaml)}
+      AGENT_LLM_PROVIDER: fake            # offline, no network, no credentials
+      AGENT_API_DOCS_ENABLED: ${AGENT_API_DOCS_ENABLED:-false}
+      AGENT_LOG_LEVEL: ${AGENT_LOG_LEVEL:-INFO}
+    # The process listens on 0.0.0.0 INSIDE the container (required for the mapping to work).
+    # The HOST side of this mapping is pinned to 127.0.0.1, so only this machine can connect.
+    # Do NOT remove "127.0.0.1:" unless you have put a TLS-terminating, authenticating proxy in front.
+    ports:
+      - "127.0.0.1:${AGENT_API_HOST_PORT:-8000}:8000"
+    restart: unless-stopped
+    init: true                  # reaps zombies and forwards signals; the app is still one process
+    stop_signal: SIGTERM
+    stop_grace_period: 15s      # longer than AGENT_API_SHUTDOWN_GRACE_SECONDS (default 5)
+    read_only: true             # root filesystem is immutable
+    tmpfs:
+      - /tmp:size=16m,mode=1777,noexec,nosuid,nodev
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    user: "10001:10001"
+    pids_limit: 128
+    mem_limit: 512m
+    cpus: 2.0
+    healthcheck:
+      test: ["CMD", "python", "-m", "ai_agent_engineering.api.healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

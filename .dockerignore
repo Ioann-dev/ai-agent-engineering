@@ -1,0 +1,22 @@
+# Deny by default: the build context gets only what the Dockerfile COPYs (pyproject.toml,
+# uv.lock, README.md, src/). Everything else is excluded explicitly below as defense in depth.
+**
+
+!pyproject.toml
+!uv.lock
+!README.md
+!src/
+!src/**
+
+# Even inside src/: never ship bytecode, caches or typing artifacts of a local environment.
+**/__pycache__
+**/*.py[cod]
+**/*.egg-info
+**/.mypy_cache
+**/.ruff_cache
+**/.pytest_cache
+**/.DS_Store
+**/.env
+**/.env.*
+**/*.pem
+**/*.key

@@ -7,7 +7,7 @@ before relying on any of it.
 
 ## Supported versions
 
-This is a pre-release reference project (version 0.1.0). Only the latest commit on the default
+This is a reference project (version 1.0.0, not yet published). Only the latest commit on the default
 branch is considered for security fixes. There are no maintained release branches.
 
 ## Reporting a vulnerability
@@ -15,10 +15,10 @@ branch is considered for security fixes. There are no maintained release branche
 Please report suspected vulnerabilities **privately**, not in a public issue or pull request.
 
 - Use GitHub's **private vulnerability reporting** for this repository ("Security" tab, then
-  "Report a vulnerability"). The maintainer must have that feature enabled in the repository's
-  settings once the repository is published; if the option is not visible, open a minimal public
-  issue that says only that you have a security report and asks for a private channel, **without
-  any technical detail**.
+  "Report a vulnerability"). The repository owner enables it in the repository settings
+  (Settings, then Code security) when the repository is published. If the option is not visible,
+  the feature is not enabled yet: open a minimal public issue that says only that you have a
+  security report and asks for a private channel, **without any technical detail**.
 - This document intentionally lists no e-mail address or phone number: none has been designated
   for the project. The maintainer should add a monitored contact here before the repository is
   used by anyone else.
@@ -40,6 +40,8 @@ In scope (offline, reproducible):
   a log, trace, metric label, error or API response, a budget being exceeded without detection.
 - Authentication, request-size, rate-limit or admission-control bypasses in the optional HTTP API.
 - Dangerous code patterns or vulnerable pinned dependencies in the repository.
+- Weaknesses in the Docker image or Compose configuration (for example an exposed port, a leaked
+  credential, a writable path that should be read-only, a development file in the image).
 
 Out of scope:
 
@@ -71,6 +73,7 @@ been made). The full list is in the threat model.
 ## Automated checks
 
 The repository ships configuration for dependency auditing (`pip-audit`), secret scanning
-(`gitleaks`), static analysis (`bandit` and Ruff's security rules), CodeQL, and Dependabot. The
-local results are recorded in the project documentation; the GitHub-hosted workflows have not yet
-been executed remotely, so no claim is made that they pass there.
+(`gitleaks`, with a deliberately narrow exception), static analysis (`bandit` and Ruff's security
+rules), CodeQL, Dependabot, and a Docker build and verification job. These were run locally; the
+GitHub-hosted workflows had not been executed remotely when 1.0.0 was prepared, so no claim is made
+that they pass there.

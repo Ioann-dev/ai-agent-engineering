@@ -152,3 +152,11 @@ POST …/run ─▶ [session lease] ─▶ TaskManager.submit ─▶ 202 + task 
 - **API guards** (`api/guards.py`, `api/middleware.py`): `RequestContextMiddleware` (request id, headers, metrics) wraps `AdmissionMiddleware` (in-flight cap, per-peer rate limit, auth-failure lockout); identity is the ASGI peer address, never forwarded headers.
 - **Evaluation** (`evaluation/`): typed datasets run against simulated providers through the real runtime, workflow engine and sessions; see `docs/evaluation.md`.
 - Trust boundaries and residual risks are in `docs/threat-model.md`.
+
+## Deployment shape (Phase 6)
+
+One process serves everything: the API, the task manager, the session store and the metrics registry all
+live in the same event loop and memory, so the service must not be scaled to several workers or replicas
+(state would silently split). The container image packages exactly that process; see
+[docker.md](docker.md) and [adr/0009](adr/0009-secure-container-runtime.md). Decisions behind the design are
+recorded in [adr/](adr/README.md); HTTP behavior is specified in [api.md](api.md).

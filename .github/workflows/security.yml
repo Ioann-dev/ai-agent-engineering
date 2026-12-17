@@ -66,6 +66,16 @@ jobs:
         run: ./gitleaks git --no-banner --redact --verbose --config .gitleaks.toml .
       - name: Scan the working tree
         run: ./gitleaks dir --no-banner --redact --verbose --config .gitleaks.toml .
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      - name: Negative controls prove the gitleaks exception stays narrow
+        env:
+          GITLEAKS_BIN: ${{ github.workspace }}/gitleaks
+        run: |
+          uv sync --locked --all-extras
+          uv run pytest tests/security/test_gitleaks_scope.py --no-cov -q
 
   static-analysis:
     name: Static security analysis (bandit)

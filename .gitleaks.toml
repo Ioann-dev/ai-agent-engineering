@@ -1,17 +1,22 @@
-# gitleaks configuration. Uses the full default ruleset; the ONLY exception is below.
+# gitleaks configuration: the complete default ruleset plus ONE exception.
+#
+# The exception is scoped by three things at once, so it cannot hide anything else:
+#   1. rule:  only findings of the `generic-api-key` rule;
+#   2. value: the matched secret must equal this exact fake string (anchored; a longer or
+#             different string, or one merely containing "synthetic", is still reported);
+#   3. place: only inside the one test file that defines the constant.
+# The value is a fake placeholder used by tests/unit/test_openai_provider.py to prove that
+# configured keys are never leaked into logs or errors. tests/security/test_repository_hygiene.py
+# contains negative controls that run gitleaks and prove the exception stays this narrow.
 title = "ai-agent-engineering"
 
 [extend]
 useDefault = true
 
-# Offline tests and the evaluation fixtures use clearly fake credentials so they can verify that
-# secrets never leak. The exception matches ONLY text that contains an explicit fake marker
-# ("synthetic" / "SYNTHETIC" inside an sk-... style string). Any other key-shaped string, in any
-# file, is still reported. (A path-scoped "AND" allowlist was tried and rejected: it also hid a
-# realistic key placed under tests/, which was verified with a negative control.)
 [[allowlists]]
-description = "Explicitly synthetic credentials used by offline tests and evaluation fixtures"
-regexes = [
-  '''sk-(ant-)?(test-)?(eval-)?synthetic[A-Za-z0-9-]*''',
-  '''sk-(ant-)?test-SYNTHETIC[A-Za-z0-9-]*''',
-]
+description = "Fake OpenAI-style key constant used by one provider test"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''^tests/unit/test_openai_provider\.py$''']
+regexTarget = "secret"
+regexes = ['''^sk-test-SYNTHETIC-KEY-1234$''']

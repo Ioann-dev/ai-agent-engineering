@@ -237,6 +237,7 @@ class TestEntrypoint:
         assert captured["access_log"] is False
         assert captured["log_config"] is None
         assert captured["server_header"] is False
+        assert captured["proxy_headers"] is False
 
     def test_a_missing_api_extra_gives_an_actionable_message(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]

@@ -32,6 +32,9 @@ def main() -> int:
         access_log=False,
         log_config=None,
         server_header=False,
+        # Never rewrite the client address from X-Forwarded-For / X-Real-IP: rate limiting and
+        # lockout are keyed by the transport peer, and a caller must not choose its own identity.
+        proxy_headers=False,
     )
     return 0
 

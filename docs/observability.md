@@ -21,7 +21,7 @@ deliberately restricted so it cannot grow without bound or leak data:
 
 | Metric | Type | Meaning |
 | --- | --- | --- |
-| `agent_executions_total` | counter | Agent runs by status and termination reason |
+| `agent_executions_total` | counter | Finished agent runs by status |
 | `workflow_executions_total` | counter | Workflow runs by outcome |
 | `execution_duration_seconds` | histogram | Duration of agent / workflow runs |
 | `tasks_total`, `tasks_active` | counter, gauge | Task outcomes; currently active tasks |

@@ -1,10 +1,22 @@
 [project]
 name = "ai-agent-engineering"
-version = "0.1.0"
+version = "1.0.0"
 description = "Production-minded reference architecture for typed, async, testable AI agents."
 readme = "README.md"
 requires-python = ">=3.12"
 authors = [{ name = "Ioann Serediuk" }]
+keywords = ["ai-agents", "llm", "asyncio", "pydantic", "fastapi", "multi-agent", "evaluation"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Framework :: AsyncIO",
+    "Framework :: FastAPI",
+    "Framework :: Pydantic :: 2",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Typing :: Typed",
+]
 dependencies = [
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.4",

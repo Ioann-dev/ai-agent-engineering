@@ -72,6 +72,32 @@ production-ready multi-tenant AI platform.
 | Log/metric injection or data leakage | Allowlisted fields, identifier-shaped values, enumerated metric labels | None known |
 | Dependency and supply-chain risk | Locked dependencies, `pip-audit`, Dependabot, SHA-pinned Actions, checksum-verified tool downloads | Zero-day or malicious-update windows between scans |
 
+## Container runtime (Docker)
+
+The image and Compose file ([docker.md](docker.md)) reduce, but do not remove, deployment risk.
+
+| Control | Effect | Residual risk |
+| --- | --- | --- |
+| Loopback-only host port mapping (`127.0.0.1:8000:8000`) | The service is not reachable from the network by default | The process listens on `0.0.0.0` *inside* the container; a different `-p` mapping exposes it, and a test guards the Compose default only |
+| Non-root user (uid 10001), read-only root filesystem, `cap_drop: ALL`, `no-new-privileges`, PID/memory limits | Limits what a compromised process can do or persist | Standard container isolation shares the host kernel; it is not a sandbox for hostile tools |
+| No token in the image, history or Compose file; refuses to start without one | No default credential | The token reaches the process through its environment and is visible to anyone who can inspect the container |
+| Dependencies from `uv.lock`, runtime only; digest-pinned base images | Reproducible, small surface | Digests go stale until refreshed; no image scan or signing is configured |
+| Single process | In-memory state stays coherent | No high availability |
+
+Behind Docker port forwarding every client appears with the Docker gateway's address, so the per-peer rate
+limit and lockout apply to all published-port clients collectively.
+
+## Findings from the final audit
+
+- **Forwarded-header identity spoofing (fixed).** uvicorn's default proxy-header handling rewrote the peer
+  address from `X-Forwarded-For` for loopback peers, letting a local client dodge the per-peer rate limit and
+  authentication lockout. The server now runs with `proxy_headers=False`; `tests/security/test_forwarded_headers.py`
+  starts the real server and fails if the old behavior returns.
+- **Secret-scanner exception narrowed.** The gitleaks allowlist is now limited to one rule, one exact fake
+  value and one file; negative controls prove a real-looking key stays detectable under `tests/`, in the allowed
+  file, or with a "synthetic" marker.
+- **Static-analysis suppressions** are limited to a reviewed list, each with a specific rule id (enforced by a test).
+
 ## What this project explicitly does not claim
 
 - **Prompt injection is not solved.** It cannot be eliminated by a framework. The offline tests

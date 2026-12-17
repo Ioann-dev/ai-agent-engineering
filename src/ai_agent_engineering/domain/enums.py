@@ -104,7 +104,7 @@ class TerminationReason(StrEnum):
     STEP_LIMIT = "step_limit"
     PROVIDER_REQUEST_LIMIT = "provider_request_limit"
     TOOL_CALL_LIMIT = "tool_call_limit"
-    # An enum label that merely contains the word 'token'; not a credential.
+    # B105 reviewed (false positive): an enum label containing the word 'token', not a credential.
     TOKEN_LIMIT = "token_limit"  # noqa: S105  # nosec B105
     CONTEXT_LIMIT = "context_limit"
     USAGE_UNREPORTED = "usage_unreported"

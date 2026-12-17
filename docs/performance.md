@@ -34,25 +34,26 @@ measurements*, not capacity statements.
 
 ## Environment of the recorded run
 
-macOS 27.2.1 (arm64), Apple silicon, 12 logical CPUs, CPython 3.12.16, package 0.1.0, run 2026-12-17.
-Provider mode: simulated, zero latency. Machine was an interactive developer laptop, not isolated.
+macOS 27.2.1 (arm64), Apple silicon, 12 logical CPUs, CPython 3.12.16, package 1.0.0, run on
+2026-12-17 with the final 1.0.0 code. Provider mode: simulated, zero latency. The machine was an interactive
+developer laptop with other applications running (load average 5-7 during these runs), not an isolated host.
 
-## Results (single full-size run; not averaged across runs)
+## Results (one full-size run, the last of three; see the variance note)
 
 | Benchmark | n | median | p95 | p99 | max |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Agent run, no tools | 500 | 0.89 ms | 1.37 ms | 1.65 ms | 4.00 ms |
-| Agent run, one tool call | 500 | 1.94 ms | 2.76 ms | 4.79 ms | 6.01 ms |
-| Sequential workflow, 3 agents | 150 | 3.51 ms | 4.04 ms | 6.35 ms | 6.79 ms |
-| Parallel workflow, 4 agents | 150 | 4.22 ms | 5.37 ms | 8.68 ms | 9.81 ms |
+| Agent run, no tools | 500 | 1.14 ms | 2.31 ms | 5.47 ms | 7.81 ms |
+| Agent run, one tool call | 500 | 3.08 ms | 6.66 ms | 11.20 ms | 17.31 ms |
+| Sequential workflow, 3 agents | 150 | 3.89 ms | 4.46 ms | 6.68 ms | 7.02 ms |
+| Parallel workflow, 4 agents | 150 | 4.50 ms | 6.56 ms | 7.40 ms | 8.06 ms |
 
-Derived: roughly 1.2 ms of orchestration overhead per agent in the sequential workflow.
+Derived: roughly 1.3 ms of orchestration overhead per agent in the sequential workflow.
 
 | Concurrent workflows | all succeeded | wall time | throughput | leftover asyncio tasks |
 | --- | --- | ---: | ---: | ---: |
-| 10 | yes | 0.046 s | 218 /s | 0 |
-| 50 | yes | 0.205 s | 244 /s | 0 |
-| 200 | yes | 0.817 s | 245 /s | 0 |
+| 10 | yes | 0.046 s | 215 /s | 0 |
+| 50 | yes | 0.218 s | 229 /s | 0 |
+| 200 | yes | 0.884 s | 226 /s | 0 |
 
 Task-queue saturation (limits: 4 active, 16 queued): of a 200-request burst, exactly 20 were accepted
 and 180 rejected at capacity; 4 running and 16 pending at saturation; the queue drained and no task
@@ -61,30 +62,39 @@ leaked. Stored results stayed at their configured cap (100 / 100).
 Sessions: 100 independent sessions x 20 appends each ran without conflict; 200 writers racing on one
 session produced exactly 1 winner and 199 version conflicts (optimistic concurrency works as designed).
 
-Cancellation and timeouts: 100 running workflows were cancelled in 6.7 ms total; 100 executions hitting a
+Cancellation and timeouts: 100 running workflows were cancelled in 6.0 ms total; 100 executions hitting a
 deadline all failed cleanly in 54 ms; zero leftover asyncio tasks in both cases.
 
-Repeated execution: after 600, 1,500 and 3,000 executions the traced heap was 42.9, 43.7 and 44.2 KiB
-and the GC object count 38,156 / 38,157 / 38,157. Growth between first and last checkpoint: 1.3 KiB and
+Repeated execution: after 600, 1,500 and 3,000 executions the traced heap was 43.4, 43.4 and 43.6 KiB
+and the GC object count 38,156 / 38,157 / 38,157. Growth between first and last checkpoint: 0.2 KiB and
 1 object. **No abnormal growth was observed**, so there was nothing to investigate.
 
 API latency (20 concurrent clients, 1,000 requests, all returned 200):
 
 | Path | median | p95 | p99 | requests/s |
 | --- | ---: | ---: | ---: | ---: |
-| In-process ASGI `GET /health` | 0.063 ms | 0.068 ms | 0.086 ms | 15,361 |
-| In-process ASGI `GET /api/v1/agents` | 2.43 ms | 3.17 ms | 3.62 ms | 7,330 |
-| Loopback HTTP `GET /health` | 4.59 ms | 4.80 ms | 13.57 ms | 4,184 |
-| Loopback HTTP `GET /api/v1/agents` | 5.85 ms | 7.00 ms | 12.18 ms | 3,301 |
+| In-process ASGI `GET /health` | 0.068 ms | 0.10 ms | 0.14 ms | 13,826 |
+| In-process ASGI `GET /api/v1/agents` | 2.534 ms | 3.27 ms | 6.13 ms | 7,110 |
+| Loopback HTTP `GET /health` | 4.710 ms | 5.17 ms | 13.91 ms | 4,039 |
+| Loopback HTTP `GET /api/v1/agents` | 6.704 ms | 10.14 ms | 12.91 ms | 2,831 |
 
-In-process workflow submit-to-result (100 samples): median 4.40 ms, p95 5.46 ms.
+In-process workflow submit-to-result (100 samples): median 4.51 ms, p95 5.06 ms.
+
+**Variance note (observed, not smoothed away).** The full benchmark was run three times on the final 1.0.0
+code. The in-process `GET /api/v1/agents` median was 6.5, 7.6 and 2.5 ms, and the workflow submit-to-result
+median 9.6, 6.2 and 4.5 ms (an earlier run on the 0.1.0 code gave 2.4 and 4.4 ms). The slow runs coincided with a
+busy machine (load average above 5). The other figures varied less but not negligibly (for example the no-tool agent
+median was 0.95 to 1.14 ms and the loopback `GET /api/v1/agents` median 5.9 to 8.5 ms across runs); the memory growth
+and all pass/fail properties (cleanup, rejection counts) were identical. This is why no timing threshold is enforced and why the figures above are examples from one run
+(the last), not a specification. The container's performance was not benchmarked: it was only
+functionally verified.
 
 ## Interpretation and caveats
 
 - These show that the orchestration layer adds on the order of single-digit milliseconds, that bounded
   structures stay bounded, that cancellation/timeouts clean up, and that saturation is rejected rather than
   queued without limit. They do not predict production throughput or latency.
-- One run on one machine: run-to-run variance was not measured here, and tail percentiles (p99/max) of
+- One machine, three runs: variance is real (see above) and was not characterised statistically; tail percentiles (p99/max) of
   small samples are noisy. Do not compare these figures across machines or against other frameworks.
 - The throughput numbers include the load generator sharing the same Python process or CPU.
 - The `tests/performance` suite asserts behavior (cleanup, bounds, no leaks, rejection counts), never
