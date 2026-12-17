@@ -14,6 +14,7 @@ from ai_agent_engineering.api.services import AppServices
 from ai_agent_engineering.api.settings import ApiSettings
 from ai_agent_engineering.config import Settings
 from ai_agent_engineering.memory import SessionLeases
+from ai_agent_engineering.metrics import MetricsRegistry
 from ai_agent_engineering.tasks import TaskManager
 from ai_agent_engineering.tracing import StructuredLogger
 from ai_agent_engineering.workflow import WorkflowDefinition, WorkflowRegistry
@@ -32,11 +33,13 @@ def make_services(
     env: Environment,
     workflows: Sequence[WorkflowDefinition] = (),
     core: Settings | None = None,
+    metrics: MetricsRegistry | None = None,
 ) -> AppServices:
     registry = WorkflowRegistry(env.registry)
     for definition in workflows:
         registry.register(definition)
     log = StructuredLogger()
+    metrics = metrics or MetricsRegistry()
     return AppServices(
         api_settings=settings,
         agents=env.registry,
@@ -51,18 +54,22 @@ def make_services(
             max_stored_results=settings.max_stored_results,
             result_ttl_seconds=settings.result_ttl_seconds,
             logger=log,
+            metrics=metrics,
         ),
         logger=log,
+        metrics=metrics,
     )
 
 
 @asynccontextmanager
-async def running(app: FastAPI) -> AsyncIterator[httpx2.AsyncClient]:
+async def running(
+    app: FastAPI, peer: tuple[str, int] = ("127.0.0.1", 123)
+) -> AsyncIterator[httpx2.AsyncClient]:
     """Run the app's lifespan (startup/shutdown) and talk to it over real ASGI."""
     async with (
         app.router.lifespan_context(app),
         httpx2.AsyncClient(
-            transport=httpx2.ASGITransport(app=app), base_url="http://test"
+            transport=httpx2.ASGITransport(app=app, client=peer), base_url="http://test"
         ) as client,
     ):
         yield client

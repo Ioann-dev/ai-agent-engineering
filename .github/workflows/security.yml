@@ -1,0 +1,83 @@
+name: Security scans
+
+# Dependency vulnerability audit, secret scanning over the full Git history, and static analysis.
+# Also runs weekly because new advisories appear for dependencies that did not change.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_VERSION: "0.13.15"
+  PIP_AUDIT_VERSION: "2.10.1"
+  BANDIT_VERSION: "1.9.4"
+  GITLEAKS_VERSION: "8.30.1"
+  GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  dependency-audit:
+    name: Dependency vulnerability audit (pip-audit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      - name: Export the locked dependency set (all extras and dev tools)
+        run: uv export --locked --all-extras --no-emit-project --no-hashes --format requirements-txt -o audit-requirements.txt
+      - name: Audit the locked versions against the PyPI advisory database
+        run: uvx --from "pip-audit==${PIP_AUDIT_VERSION}" pip-audit -r audit-requirements.txt --no-deps --disable-pip --strict
+
+  secret-scan:
+    name: Secret scan across Git history (gitleaks)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download gitleaks and verify its SHA-256
+        run: |
+          curl -fsSL --retry 3 -o gitleaks.tar.gz \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  gitleaks.tar.gz" | sha256sum --check --strict
+          tar -xzf gitleaks.tar.gz gitleaks
+      - name: Scan all reachable commits (secrets are redacted in output)
+        run: ./gitleaks git --no-banner --redact --verbose --config .gitleaks.toml .
+      - name: Scan the working tree
+        run: ./gitleaks dir --no-banner --redact --verbose --config .gitleaks.toml .
+
+  static-analysis:
+    name: Static security analysis (bandit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      - name: Bandit over first-party code (every suppression is inline and justified)
+        run: uvx --from "bandit==${BANDIT_VERSION}" bandit -c pyproject.toml -r src examples benchmarks scripts

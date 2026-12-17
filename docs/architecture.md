@@ -144,3 +144,11 @@ POST …/run ─▶ [session lease] ─▶ TaskManager.submit ─▶ 202 + task 
 ## Provider reliability notes (Phase 4)
 
 `Retry-After` is read only where official documentation describes it (Anthropic 429, OpenAI 429 rate limits and 503 overload) and only as seconds; it is a floor for the runtime's own backoff, bounded by `max_retry_after_seconds` and by the overall deadline. SDK clients keep `max_retries=0`. OpenAI's `reasoning.encrypted_content` is requested and replayed only when `reasoning_state="encrypted"`. Real-provider interoperability remains unverified: no live request was made.
+
+## Phase 5 additions
+
+- **Strict usage policy.** With `require_usage_reporting`, `AgentRuntime._accept` aborts with `USAGE_UNREPORTED` when a response lacks usage; workflows reserve and enforce the same policy across steps. Response size is checked first (`RESPONSE_TOO_LARGE`), then usage, then budgets.
+- **Metrics** (`metrics/`): runtime, workflow engine, task manager and the API accept an optional `Metrics`; the default `NULL_METRICS` records nothing. See `docs/observability.md`.
+- **API guards** (`api/guards.py`, `api/middleware.py`): `RequestContextMiddleware` (request id, headers, metrics) wraps `AdmissionMiddleware` (in-flight cap, per-peer rate limit, auth-failure lockout); identity is the ASGI peer address, never forwarded headers.
+- **Evaluation** (`evaluation/`): typed datasets run against simulated providers through the real runtime, workflow engine and sessions; see `docs/evaluation.md`.
+- Trust boundaries and residual risks are in `docs/threat-model.md`.

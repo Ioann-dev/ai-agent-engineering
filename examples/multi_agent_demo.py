@@ -125,11 +125,11 @@ async def cancellation(env: DemoEnvironment) -> None:
 
 
 async def budget_exhaustion(env: DemoEnvironment) -> None:
-    print("6. Aggregate budget exhaustion (workflow-wide limit of 550 tokens)")
+    print("6. Aggregate budget exhaustion (workflow-wide limit of 700 tokens)")
     tight = SEQUENTIAL.model_copy(
         update={
             "id": "tight-brief",
-            "limits": WorkflowLimits(max_total_tokens=550, timeout_seconds=30),
+            "limits": WorkflowLimits(max_total_tokens=700, timeout_seconds=30),
         }
     )
     result = await env.engine.run(tight, WorkflowInput(input=LONG_INPUT))

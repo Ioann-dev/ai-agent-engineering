@@ -1,0 +1,44 @@
+name: Benchmarks (manual)
+
+# Manual only. Timings from shared GitHub-hosted runners vary a lot between runs, so no threshold
+# is enforced anywhere; the report is an artifact for human comparison. Providers are simulated.
+on:
+  workflow_dispatch:
+    inputs:
+      scale:
+        description: "Workload scale (1.0 = full size, 0.1 = quick)"
+        required: false
+        default: "0.2"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmarks-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  benchmarks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.15"
+          enable-cache: false
+      - run: uv sync --locked --all-extras
+      - name: Run benchmarks
+        env:
+          SCALE: ${{ inputs.scale }}
+        run: |
+          mkdir -p bench
+          uv run python benchmarks/run_benchmarks.py --scale "$SCALE" --json bench/results.json --markdown bench/results.md
+          cat bench/results.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: benchmark-results
+          path: bench/
+          retention-days: 30

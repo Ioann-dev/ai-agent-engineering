@@ -32,6 +32,7 @@ from ai_agent_engineering.domain import (
     TerminationReason,
     TokenUsage,
 )
+from ai_agent_engineering.metrics import NULL_METRICS, Metrics, SafeMetrics
 from ai_agent_engineering.runtime import ExecutionBudget
 from ai_agent_engineering.tracing import StructuredLogger
 from ai_agent_engineering.workflow.budget import (
@@ -62,6 +63,7 @@ _LIMIT_DIMENSION = {
     TerminationReason.TOOL_CALL_LIMIT: "tool_calls",
     TerminationReason.TOKEN_LIMIT: "tokens",
     TerminationReason.DEADLINE_EXCEEDED: "time",
+    TerminationReason.USAGE_UNREPORTED: "usage_reporting",
 }
 
 
@@ -118,9 +120,11 @@ class WorkflowEngine:
         executor: AgentExecutor,
         *,
         logger: StructuredLogger | None = None,
+        metrics: Metrics | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._executor = executor
+        self._metrics: Metrics = SafeMetrics(metrics) if metrics is not None else NULL_METRICS
         self._logger = logger or StructuredLogger()
         self._clock = clock
 
@@ -133,9 +137,14 @@ class WorkflowEngine:
     ) -> WorkflowResult:
         """Validate and execute a workflow. Raises ``WorkflowValidationError`` before running."""
         validate_workflow(definition, self._executor.registry)
-        return await _WorkflowRun(
+        result = await _WorkflowRun(
             self._executor, self._logger, self._clock, definition, workflow_input, correlation_id
         ).execute()
+        self._metrics.inc("workflow_executions_total", status=result.status.value)
+        self._metrics.observe(
+            "execution_duration_seconds", result.stats.elapsed_seconds, kind="workflow"
+        )
+        return result
 
 
 class _WorkflowRun:
@@ -395,6 +404,7 @@ class _WorkflowRun:
             provider_requests=result.stats.provider_requests,
             tool_calls=result.stats.tool_calls_attempted,
             usage=result.usage,
+            unreported=result.stats.responses_without_usage,
         )
         return self._classify(step, result, reservation, started)
 
@@ -587,6 +597,7 @@ class _WorkflowRun:
                 provider_requests=self.budget.provider_requests,
                 tool_calls=self.budget.tool_calls,
                 peak_parallelism=state.peak,
+                responses_without_usage=self.budget.unreported_responses,
                 elapsed_seconds=max(0.0, self.clock() - self.started_at),
             ),
         )

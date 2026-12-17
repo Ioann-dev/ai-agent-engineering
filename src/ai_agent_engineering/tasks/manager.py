@@ -34,6 +34,7 @@ from ai_agent_engineering.exceptions import (
     TaskManagerClosedError,
     TaskNotFoundError,
 )
+from ai_agent_engineering.metrics import NULL_METRICS, Metrics, SafeMetrics
 from ai_agent_engineering.tracing import StructuredLogger
 
 
@@ -106,6 +107,7 @@ class TaskManager:
         result_ttl_seconds: float | None = 900.0,
         clock: Callable[[], float] = time.monotonic,
         logger: StructuredLogger | None = None,
+        metrics: Metrics | None = None,
     ) -> None:
         if max_active < 1 or max_queued < 0 or max_stored_results < 1:
             raise ValueError("invalid task manager limits")
@@ -117,6 +119,7 @@ class TaskManager:
         self._ttl = result_ttl_seconds
         self._clock = clock
         self._logger = logger or StructuredLogger()
+        self._metrics: Metrics = SafeMetrics(metrics) if metrics is not None else NULL_METRICS
         self._records: dict[str, _Record] = {}
         self._finished: OrderedDict[str, None] = OrderedDict()
         self._slots = asyncio.Semaphore(max_active)
@@ -174,6 +177,11 @@ class TaskManager:
         pending = sum(r.status is TaskStatus.PENDING for r in self._records.values())
         running = sum(r.status is TaskStatus.RUNNING for r in self._records.values())
         return TaskStats(pending, running, len(self._finished))
+
+    def utilization(self) -> float:
+        """Share of active-plus-queued capacity currently in use (0 to 1)."""
+        live = sum(1 for r in self._records.values() if not r.status.is_terminal)
+        return live / (self._max_active + self._max_queued)
 
     @property
     def owned_asyncio_tasks(self) -> int:
@@ -254,6 +262,7 @@ class TaskManager:
             while len(self._finished) > self._max_stored:
                 oldest, _ = self._finished.popitem(last=False)
                 self._records.pop(oldest, None)
+        self._metrics.inc("tasks_total", kind=record.kind, status=status.value)
         duration = (self._clock() - record.started_clock) if record.started_clock else 0.0
         self._log_state(record, previous, status, duration_ms=int(duration * 1000))
         if record.on_finish is not None:

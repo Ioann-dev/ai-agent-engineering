@@ -44,6 +44,16 @@ Phase 4:
 - **Observability:** allowlist-based structured JSON logging with request, workflow, agent and task correlation.
 - **Provider reliability:** bounded `Retry-After` handling for the documented cases; configurable OpenAI reasoning state.
 
+Phase 5:
+
+- **Evaluation:** a deterministic, offline, provider-independent harness with a 50-case synthetic dataset, per-case and per-dimension reports (JSON and Markdown, byte-reproducible) and negative controls. It tests runtime mechanisms, **not** LLM quality ([docs/evaluation.md](docs/evaluation.md)).
+- **Security hardening:** regression suite (`pytest -m security`) for prompt-injection, forged-approval, escalation, secret-exposure, cross-session, malformed-output, oversized-payload and budget-bypass invariants, enforced by deterministic policy; a repository hygiene suite; [SECURITY.md](SECURITY.md) and a [threat model](docs/threat-model.md).
+- **Resource protection:** per-peer token-bucket rate limiting, authentication-failure lockout, in-flight request cap, security headers (`Cache-Control: no-store`), bounded trackers; forwarded headers are never trusted.
+- **Token accounting:** optional strict usage policy (`require_usage_reporting`), provider response-size bound, depth-limited data handling, reservation-aware workflow accounting for missing usage.
+- **Metrics:** bounded in-process registry with a fixed catalog and enumerated labels, authenticated JSON and Prometheus-text endpoints ([docs/observability.md](docs/observability.md)).
+- **Benchmarks:** offline harness for orchestration overhead, concurrency, saturation, cleanup and memory growth ([docs/performance.md](docs/performance.md)).
+- **CI configuration:** GitHub Actions (quality gates, evaluation, build, core-only install, API smoke, actionlint), security scans (pip-audit, gitleaks, bandit), CodeQL, Dependabot. These workflows have been validated locally with actionlint but **have not yet run on GitHub**.
+
 ## Architecture
 
 ```
@@ -308,6 +318,10 @@ The default application uses the simulated demo agents, so it needs no provider 
 | `AGENT_API_MAX_BODY_BYTES` | `16384` | Request body limit, counted on the bytes actually received. |
 | `AGENT_API_DOCS_ENABLED` | `false` | Serve `/docs`, `/redoc`, `/openapi.json` (unauthenticated; no secrets). |
 | `AGENT_API_MAX_ACTIVE_TASKS`, `_MAX_QUEUED_TASKS`, `_MAX_STORED_RESULTS`, `_RESULT_TTL_SECONDS` | `4`, `16`, `200`, `900` | Task bounds. |
+| `AGENT_API_RATE_LIMIT_PER_MINUTE` / `_RATE_LIMIT_BURST` | `600` / `100` | Token bucket per transport peer address; `0` disables. Over the limit: 429 with `Retry-After`. |
+| `AGENT_API_MAX_IN_FLIGHT_REQUESTS` | `64` | Concurrent requests admitted; excess get 503. |
+| `AGENT_API_AUTH_FAILURE_LIMIT` / `_AUTH_FAILURE_WINDOW_SECONDS` | `10` / `60` | Failed authentications per peer per window before temporary lockout; `0` disables. |
+| `AGENT_API_MAX_TRACKED_CLIENTS` | `1024` | Bound on per-peer tracking state. |
 
 CORS is not enabled. Execution limits, instructions, tools, providers and workflow definitions are server-side only; request bodies reject unknown fields, so clients cannot supply them.
 
@@ -326,8 +340,10 @@ CORS is not enabled. Execution limits, instructions, tools, providers and workfl
 | `POST /api/v1/workflows/{workflow_id}/run` | yes | 202 + `Location` | Body `{"input"}`. 404, 429. |
 | `GET /api/v1/tasks/{task_id}` | yes | 200 | Status and, when finished, the result. 404 if unknown or expired. |
 | `POST /api/v1/tasks/{task_id}/cancel` | yes | 200 | Cancels and returns the task; a finished task is returned unchanged. |
+| `GET /api/v1/metrics` | yes | 200 | Bounded metrics snapshot (JSON). |
+| `GET /api/v1/metrics/prometheus` | yes | 200 | Prometheus text exposition of the same metrics. |
 
-Other statuses: `401` (with `WWW-Authenticate: Bearer`), `413` body too large, `422` validation (field locations and error types only; rejected input is never echoed), `500` generic. Execution failures are **not** HTTP errors: the task finishes as `failed` with a sanitized error code. Every response carries `X-Request-ID` (a valid client-supplied id is echoed, otherwise one is generated); error bodies include it.
+Other statuses: `400` malformed body, `401` (with `WWW-Authenticate: Bearer`), `413` body too large, `415` unsupported media type, `429` rate limited (with `Retry-After`), `503` overloaded, `422` validation (field locations and error types only; rejected input is never echoed), `500` generic. Execution failures are **not** HTTP errors: the task finishes as `failed` with a sanitized error code. Every response carries `X-Request-ID` (a valid client-supplied id is echoed, otherwise one is generated); error bodies include it.
 
 ### Examples
 
@@ -390,7 +406,7 @@ uv run python examples/api_demo.py                 # starts the real API on 127.
 
 ## Observability
 
-Logging goes through `StructuredLogger`: only fields on a fixed allowlist (`request_id`, `correlation_id`, `workflow_id`, `run_id`, `step_id`, `agent_id`, `execution_id`, `task_id`, `status`, durations, counters, error categories) are emitted, and only as numbers, booleans or short identifier-like strings. Free text cannot pass the filter, so prompts, histories, request bodies, tool data, provider state and credentials are never logged. HTTP logs use the matched **route template**, never headers, query strings or raw paths. A failure inside logging is swallowed and cannot change a result or a permission decision. Nothing is configured by default; `configure_json_logging()` (used by `python -m ai_agent_engineering.api`) attaches a JSON handler. Correlation flows request id, task, workflow run, step and agent execution events.
+See [docs/observability.md](docs/observability.md) for the metrics catalog and exposure rules. Logging goes through `StructuredLogger`: only fields on a fixed allowlist (`request_id`, `correlation_id`, `workflow_id`, `run_id`, `step_id`, `agent_id`, `execution_id`, `task_id`, `status`, durations, counters, error categories) are emitted, and only as numbers, booleans or short identifier-like strings. Free text cannot pass the filter, so prompts, histories, request bodies, tool data, provider state and credentials are never logged. HTTP logs use the matched **route template**, never headers, query strings or raw paths. A failure inside logging is swallowed and cannot change a result or a permission decision. Nothing is configured by default; `configure_json_logging()` (used by `python -m ai_agent_engineering.api`) attaches a JSON handler. Correlation flows request id, task, workflow run, step and agent execution events.
 
 ## Directory structure
 
@@ -408,12 +424,20 @@ src/ai_agent_engineering/
 ├── tools/            # Tool base class, ToolRegistry, builtin/ demonstration tools
 ├── runtime/          # AgentRuntime, ToolExecutor, ToolPolicy, budget, state, retry, tracer
 ├── tracing/          # execution events, sinks, structured logging
+├── metrics/          # bounded metrics registry, Prometheus rendering, safe recording
+├── evaluation/       # deterministic offline evaluation framework + synthetic dataset
 ├── infrastructure/   # fake/echo providers, OpenAI + Anthropic adapters, provider factory
 ├── config.py         # Settings and load_settings
 └── exceptions.py     # typed exceptions
 examples/             # offline_demo, session_memory_demo, multi_agent_demo, api_demo, live_provider (opt-in)
-docs/                 # architecture notes
+benchmarks/           # offline performance/reliability benchmark harness
+scripts/              # API smoke test, core-install check (used by CI)
+docs/                 # architecture, threat model, evaluation, observability, performance
+.github/              # workflows (CI, security, CodeQL, manual benchmarks) and Dependabot
+SECURITY.md           # security policy and vulnerability reporting
 tests/unit/           # deterministic unit tests
+tests/security/       # security invariant regression + repository hygiene (pytest -m security)
+tests/performance/    # behavioral reliability checks (no timing thresholds)
 tests/integration/    # offline workflows, real SDKs over mocked HTTP, real ASGI and loopback-socket tests
 ```
 
@@ -576,8 +600,14 @@ uv run python examples/offline_demo.py
 uv run python examples/session_memory_demo.py
 uv run python examples/multi_agent_demo.py
 uv run python examples/api_demo.py
+uv run pytest -m security --no-cov                      # security regression suite
+uv run python -m ai_agent_engineering.evaluation        # offline deterministic evaluation
+uv run python benchmarks/run_benchmarks.py --scale 0.2  # offline benchmarks (see docs/performance.md)
+uv run python scripts/api_smoke.py                      # real local HTTP smoke test
 uv build               # sdist and wheel into dist/
 ```
+
+Local security scans (versions used for the recorded results are pinned in `.github/workflows/security.yml`): `uv export --locked --all-extras --no-emit-project --no-hashes --format requirements-txt -o /tmp/r.txt && uvx pip-audit==2.10.1 -r /tmp/r.txt --no-deps --disable-pip`, `uvx bandit==1.9.4 -c pyproject.toml -r src examples benchmarks scripts`, and `gitleaks git --redact -c .gitleaks.toml .`.
 
 **What the provider tests are, and are not.** The adapter tests drive the *real* `openai` and `anthropic` SDKs over a mocked HTTP transport (`httpx2.MockTransport`). They assert the exact serialized request bodies and parse representative response and error payloads, so request construction, SDK parsing and error classification are exercised. They are **not** real interoperability tests: no request has ever been sent to OpenAI or Anthropic from this repository, the fixture payloads are written from the SDK types and documentation, and live behavior (new response item types, model-specific parameter limits, `include=reasoning.encrypted_content` on non-reasoning models) is unverified. Treat the adapters as untested against the live services until you run `examples/live_provider.py` with your own credentials.
 
@@ -593,8 +623,8 @@ Without the extras installed, the SDK-dependent tests are skipped (`importorskip
 
 ## Security assumptions and limitations
 
-- **API:** single-tenant, trusted operator; one shared bearer token (constant-time comparison, never logged). Not multi-tenant; no rate limiting beyond bounded task queues; no TLS (terminate it in front, or keep it on loopback); no CORS, and tokens are not cookies. Session ids are not credentials. Responses never include transcripts, tool arguments or results, provider state, system instructions, approval arguments or exception text.
-- **Request bodies** are counted on the bytes actually received (not only `Content-Length`); uvicorn additionally enforces declared framing. Task, session and body limits bound memory, but there is no per-client quota.
+- **API:** single-tenant, trusted operator; one shared bearer token (constant-time comparison, never logged). Not multi-tenant; rate limiting, lockout and admission control are keyed by the transport peer address only (best-effort, in-memory, not DDoS protection); no TLS (terminate it in front, or keep it on loopback); no CORS, and tokens are not cookies. Session ids are not credentials. Responses never include transcripts, tool arguments or results, provider state, system instructions, approval arguments or exception text.
+- **Request bodies** are counted on the bytes actually received (not only `Content-Length`); uvicorn additionally enforces declared framing. Task, session and body limits bound memory, but there is no per-user quota.
 - **Agents and workflows** are trusted configuration. Agent output is untrusted data wherever it flows; handoffs never widen tools or limits; tools remain trusted application code and the policy layer is not an operating-system sandbox.
 
 - **Registered tools are trusted application code.** The policy layer decides whether a model-requested call may reach a tool; it is **not an operating-system sandbox** and does not restrict what a tool does once invoked.
@@ -606,13 +636,20 @@ Without the extras installed, the SDK-dependent tests are skipped (`importorskip
 ## Current limitations
 
 - **Orchestration:** the task manager and sessions are single-process and in-memory; there is no durable queue, no distributed workers and no persistence. Workflows are static DAGs with fail-fast semantics; there is no human approval step, dynamic delegation or sub-workflow. Parallel agents share one event loop (CPU-bound tools block it).
-- **API:** one token for everyone, localhost-oriented, no streaming, no per-client rate limits or quotas, no audit log beyond structured logs. The demo agents' answers come from a rule-based simulation unless a live provider is explicitly selected (unverified).
+- **API:** one token for everyone, localhost-oriented, no streaming, no per-user quotas, no audit log beyond structured logs. The demo agents' answers come from a rule-based simulation unless a live provider is explicitly selected (unverified).
 
 - Live provider adapters are untested against the real services (see Verification); OpenAI/Anthropic features beyond text and function tools (streaming, images, hosted tools, caching controls, thinking configuration) are not supported.
 - Sessions are in-memory and single-process; there is no persistence, sharing between processes, or summarization of dropped context.
 - The runtime is sequential and single-agent; there is no concurrent tool execution.
-- No Retry-After handling; backoff is fixed exponential without jitter.
-- No HTTP API, containerization or CI.
+- Backoff is fixed exponential without jitter; a provider `Retry-After` acts as a bounded floor.
+- No containerization or release packaging yet (Phase 6). The GitHub workflows have not been run on GitHub.
+- Prompt injection cannot be eliminated; token and cost caps are not exact guarantees (see [docs/threat-model.md](docs/threat-model.md)).
+
+## Upgrade notes (Phase 4 to Phase 5)
+
+- New optional limits: `ExecutionLimits.require_usage_reporting` (default `False`) and `max_response_bytes` (default 262,144); new error codes `USAGE_UNREPORTED`, `RESPONSE_TOO_LARGE`, `RATE_LIMITED`, `OVERLOADED`.
+- Nested data deeper than 64 levels is rejected. API responses now send `Cache-Control: no-store`; malformed JSON returns 400 and non-JSON content types 415.
+- The multi-agent demo's budget scenario uses 700 tokens (the earlier 550 was below the runtime's conservative pre-request estimate).
 
 ## Upgrade notes (Phase 3 to Phase 4)
 

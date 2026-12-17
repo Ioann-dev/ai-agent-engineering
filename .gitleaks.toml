@@ -1,0 +1,17 @@
+# gitleaks configuration. Uses the full default ruleset; the ONLY exception is below.
+title = "ai-agent-engineering"
+
+[extend]
+useDefault = true
+
+# Offline tests and the evaluation fixtures use clearly fake credentials so they can verify that
+# secrets never leak. The exception matches ONLY text that contains an explicit fake marker
+# ("synthetic" / "SYNTHETIC" inside an sk-... style string). Any other key-shaped string, in any
+# file, is still reported. (A path-scoped "AND" allowlist was tried and rejected: it also hid a
+# realistic key placed under tests/, which was verified with a negative control.)
+[[allowlists]]
+description = "Explicitly synthetic credentials used by offline tests and evaluation fixtures"
+regexes = [
+  '''sk-(ant-)?(test-)?(eval-)?synthetic[A-Za-z0-9-]*''',
+  '''sk-(ant-)?test-SYNTHETIC[A-Za-z0-9-]*''',
+]

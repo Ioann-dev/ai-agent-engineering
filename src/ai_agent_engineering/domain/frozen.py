@@ -13,22 +13,30 @@ from typing import Annotated, Any
 
 from pydantic import AfterValidator, PlainSerializer
 
+MAX_DEPTH = 64
+"""Deepest nesting accepted. Model- or tool-supplied JSON can be arbitrarily deep; unbounded
+recursion would turn a hostile payload into a RecursionError, so depth is capped explicitly."""
 
-def freeze(value: Any) -> Any:
-    """Return a deep, read-only copy of JSON-like data."""
+
+def freeze(value: Any, _depth: int = 0) -> Any:
+    """Return a deep, read-only copy of JSON-like data (``ValueError`` if nested too deeply)."""
+    if _depth > MAX_DEPTH:
+        raise ValueError("data is nested too deeply")
     if isinstance(value, Mapping):
-        return MappingProxyType({key: freeze(item) for key, item in value.items()})
+        return MappingProxyType({key: freeze(item, _depth + 1) for key, item in value.items()})
     if isinstance(value, list | tuple):
-        return tuple(freeze(item) for item in value)
+        return tuple(freeze(item, _depth + 1) for item in value)
     return value
 
 
-def thaw(value: Any) -> Any:
+def thaw(value: Any, _depth: int = 0) -> Any:
     """Return a deep, mutable (plain ``dict``/``list``) copy of frozen data."""
+    if _depth > MAX_DEPTH:
+        raise ValueError("data is nested too deeply")
     if isinstance(value, Mapping):
-        return {key: thaw(item) for key, item in value.items()}
+        return {key: thaw(item, _depth + 1) for key, item in value.items()}
     if isinstance(value, list | tuple):
-        return [thaw(item) for item in value]
+        return [thaw(item, _depth + 1) for item in value]
     return value
 
 

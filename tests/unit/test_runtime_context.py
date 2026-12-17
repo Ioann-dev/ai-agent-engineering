@@ -1,5 +1,7 @@
 """Runtime behavior added in Phase 3: context preparation and reliability defaults."""
 
+from typing import Any
+
 from ai_agent_engineering.context import ContextManager, group_messages
 from ai_agent_engineering.domain import (
     AgentRequest,
@@ -39,7 +41,7 @@ def _history(turns: int) -> list[Message]:
     return messages
 
 
-def _request(messages: list[Message], **limits: int) -> AgentRequest:
+def _request(messages: list[Message], **limits: Any) -> AgentRequest:
     from ai_agent_engineering.domain import ExecutionLimits
 
     return AgentRequest(

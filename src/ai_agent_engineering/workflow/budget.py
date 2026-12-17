@@ -45,6 +45,7 @@ class WorkflowBudget:
         self.steps = 0
         self.provider_requests = 0
         self.tool_calls = 0
+        self.unreported_responses = 0
         self.tokens = TokenUsage()
         self._reserved_steps = 0
         self._reserved_requests = 0
@@ -104,6 +105,9 @@ class WorkflowBudget:
         }
         if time_remaining < agent.timeout_seconds:
             capped.add("time")
+        strict = agent.require_usage_reporting or self._limits.require_usage_reporting
+        if strict and not agent.require_usage_reporting:
+            capped.add("usage_reporting")
         limits = agent.model_copy(
             update={
                 "max_steps": steps,
@@ -111,6 +115,7 @@ class WorkflowBudget:
                 "max_tool_calls": tools,
                 "max_total_tokens": tokens,
                 "timeout_seconds": max(1e-3, min(agent.timeout_seconds, time_remaining)),
+                "require_usage_reporting": strict,
             }
         )
         self.invocations += 1
@@ -129,6 +134,7 @@ class WorkflowBudget:
         provider_requests: int,
         tool_calls: int,
         usage: TokenUsage,
+        unreported: int = 0,
     ) -> None:
         """Replace a reservation with the usage that is actually known (idempotent)."""
         if reservation.released:
@@ -142,6 +148,7 @@ class WorkflowBudget:
         self.steps += steps
         self.provider_requests += provider_requests
         self.tool_calls += tool_calls
+        self.unreported_responses += unreported
         self.tokens = self.tokens + usage
         previous, self._changed = self._changed, asyncio.Event()
         previous.set()

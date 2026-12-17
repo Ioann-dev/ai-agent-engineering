@@ -16,6 +16,7 @@ from ai_agent_engineering.domain import (
 )
 from ai_agent_engineering.llm import LLMProvider
 from ai_agent_engineering.memory import ConversationRunner, ConversationTurn, SessionStore
+from ai_agent_engineering.metrics import Metrics
 from ai_agent_engineering.runtime import (
     AgentRuntime,
     ApprovalHandler,
@@ -73,6 +74,7 @@ class AgentExecutor:
         context_manager: ContextManager | None = None,
         retry_policy: RetryPolicy | None = None,
         logger: StructuredLogger | None = None,
+        metrics: Metrics | None = None,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
@@ -83,6 +85,7 @@ class AgentExecutor:
         self._context = context_manager
         self._retry = retry_policy
         self._logger = logger or StructuredLogger()
+        self._metrics = metrics
         self._clock = clock
         self._sleep = sleep
 
@@ -108,6 +111,7 @@ class AgentExecutor:
             retry_policy=self._retry,
             event_sink=sink,
             context_manager=self._context,
+            metrics=self._metrics,
             clock=self._clock,
             sleep=self._sleep,
         )

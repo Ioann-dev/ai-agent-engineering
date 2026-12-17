@@ -102,3 +102,13 @@ def test_freeze_and_thaw_are_inverse_on_json_data() -> None:
 def test_provider_state_is_assistant_only() -> None:
     with pytest.raises(ValueError, match="provider state"):
         Message(role=MessageRole.USER, content="hi", provider_state={"x": {}})
+
+
+def test_thawing_also_refuses_pathological_nesting() -> None:
+    deep: Any = "leaf"
+    for _ in range(200):
+        deep = (deep,)
+    with pytest.raises(ValueError, match="nested too deeply"):
+        thaw(deep)
+    with pytest.raises(ValueError, match="nested too deeply"):
+        freeze({"a": [deep]})

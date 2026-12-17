@@ -6,6 +6,7 @@ escape as a traceback.
 """
 
 import json
+import math
 import re
 import time
 from contextlib import suppress
@@ -14,9 +15,24 @@ from uuid import uuid4
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from ai_agent_engineering.api.guards import InFlightCounter, TokenBucketLimiter
+from ai_agent_engineering.metrics import NULL_METRICS, Metrics, SafeMetrics
 from ai_agent_engineering.tracing import StructuredLogger
 
 REQUEST_ID_HEADER = b"x-request-id"
+_DOC_PATHS = ("/docs", "/redoc", "/openapi.json")
+# Every response may contain model-generated content, so none may be cached or sniffed.
+_SECURITY_HEADERS = [
+    (b"cache-control", b"no-store"),
+    (b"pragma", b"no-cache"),
+    (b"x-content-type-options", b"nosniff"),
+    (b"referrer-policy", b"no-referrer"),
+]
+# A strict CSP suits JSON responses; the optional interactive docs need inline scripts and CDNs.
+_API_ONLY_HEADERS = [
+    (b"content-security-policy", b"default-src 'none'; frame-ancestors 'none'"),
+    (b"x-frame-options", b"DENY"),
+]
 _VALID_REQUEST_ID = re.compile(r"^[A-Za-z0-9._-]{8,64}$")
 
 
@@ -43,9 +59,12 @@ class RequestContextMiddleware:
     identifiers, or bodies.
     """
 
-    def __init__(self, app: ASGIApp, logger: StructuredLogger) -> None:
+    def __init__(
+        self, app: ASGIApp, logger: StructuredLogger, metrics: Metrics | None = None
+    ) -> None:
         self._app = app
         self._logger = logger
+        self._metrics: Metrics = SafeMetrics(metrics) if metrics is not None else NULL_METRICS
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -63,8 +82,12 @@ class RequestContextMiddleware:
             if message["type"] == "http.response.start":
                 response_started = True
                 status = message["status"]
+                present = {k for k, _ in message.get("headers", [])}
                 headers = [(k, v) for k, v in message.get("headers", []) if k != REQUEST_ID_HEADER]
                 headers.append((REQUEST_ID_HEADER, request_id.encode()))
+                headers.extend(h for h in _SECURITY_HEADERS if h[0] not in present)
+                if not scope.get("path", "").startswith(_DOC_PATHS):
+                    headers.extend(h for h in _API_ONLY_HEADERS if h[0] not in present)
                 message = {**message, "headers": headers}
             await send(message)
 
@@ -79,6 +102,12 @@ class RequestContextMiddleware:
                 ):
                     await send(message)
         finally:
+            duration = time.monotonic() - started
+            method = scope.get("method", "")
+            self._metrics.inc(
+                "http_requests_total", method=method, status_class=f"{status // 100}xx"
+            )
+            self._metrics.observe("http_request_duration_seconds", duration)
             route = scope.get("route")
             self._logger.log(
                 "http_request",
@@ -154,3 +183,82 @@ class BodyLimitMiddleware:
             413, "request_too_large", "The request body is too large.", request_id
         ):
             await send(message)
+
+
+_EXEMPT = frozenset({"/health", "/ready"})
+
+
+class AdmissionMiddleware:
+    """Bounded admission control and rate limiting, keyed by the transport peer address.
+
+    Liveness and readiness probes are exempt so orchestrators can always reach them; they are
+    cheap and return nothing private. Everything else must fit the in-flight limit and the
+    per-peer token bucket, otherwise it is refused with a small JSON body and ``Retry-After``.
+    """
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        in_flight: InFlightCounter,
+        limiter: TokenBucketLimiter | None,
+        metrics: Metrics | None = None,
+    ) -> None:
+        self._app = app
+        self._in_flight = in_flight
+        self._limiter = limiter
+        self._metrics: Metrics = SafeMetrics(metrics) if metrics is not None else NULL_METRICS
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope.get("path") in _EXEMPT:
+            await self._app(scope, receive, send)
+            return
+        request_id = scope.get("state", {}).get("request_id", uuid4().hex)
+        peer = peer_address(scope)
+        if self._limiter is not None:
+            wait = self._limiter.acquire(peer)
+            if wait > 0:
+                await self._refuse(
+                    send, request_id, 429, "rate_limited", "Too many requests.", wait, "rate_limit"
+                )
+                return
+        if not self._in_flight.try_enter():
+            await self._refuse(
+                send,
+                request_id,
+                503,
+                "overloaded",
+                "The server is busy; retry shortly.",
+                1.0,
+                "overload",
+            )
+            return
+        self._metrics.set_gauge("http_in_flight_requests", self._in_flight.current)
+        try:
+            await self._app(scope, receive, send)
+        finally:
+            self._in_flight.leave()
+            self._metrics.set_gauge("http_in_flight_requests", self._in_flight.current)
+
+    async def _refuse(
+        self,
+        send: Send,
+        request_id: str,
+        status: int,
+        code: str,
+        message: str,
+        wait: float,
+        reason: str,
+    ) -> None:
+        self._metrics.inc("rejected_requests_total", reason=reason)
+        messages = _json_response(status, code, message, request_id)
+        retry = str(max(1, math.ceil(wait))).encode()
+        messages[0]["headers"] = [*messages[0]["headers"], (b"retry-after", retry)]
+        for message_ in messages:
+            await send(message_)
+
+
+def peer_address(scope: Scope) -> str:
+    """The transport peer. Forwarded-for style headers are deliberately ignored."""
+    client = scope.get("client")
+    return str(client[0]) if client else "unknown"

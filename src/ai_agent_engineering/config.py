@@ -41,6 +41,8 @@ class Settings(BaseSettings):
     provider_timeout_seconds: float = Field(default=30.0, gt=0, le=3600)
     tool_timeout_seconds: float = Field(default=10.0, gt=0, le=3600)
     max_output_tokens: int = Field(default=4096, ge=1, le=10_000_000)
+    require_usage_reporting: bool = False
+    max_response_bytes: int = Field(default=262_144, ge=1024, le=16_777_216)
     max_context_messages: int | None = Field(default=None, ge=1)
     max_context_tokens: int | None = Field(default=None, ge=1)
     session_max_sessions: int = Field(default=1000, ge=1)
@@ -58,6 +60,8 @@ class Settings(BaseSettings):
             provider_timeout_seconds=self.provider_timeout_seconds,
             tool_timeout_seconds=self.tool_timeout_seconds,
             max_output_tokens=self.max_output_tokens,
+            require_usage_reporting=self.require_usage_reporting,
+            max_response_bytes=self.max_response_bytes,
         )
 
     def context_manager(self) -> ContextManager:

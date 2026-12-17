@@ -1,9 +1,10 @@
 """HTTP routes. Handlers translate between HTTP and the service layer only."""
 
 from collections.abc import Awaitable, Callable
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Path, Request, Response, status
+from fastapi.responses import PlainTextResponse
 
 from ai_agent_engineering.api import mapping
 from ai_agent_engineering.api import models as api
@@ -80,6 +81,27 @@ def v1_router(authenticate: Callable[..., Awaitable[None]]) -> APIRouter:
     async def list_workflows(services: Services) -> api.WorkflowList:
         return api.WorkflowList(
             workflows=[mapping.workflow_info(w) for w in services.workflows.list()]
+        )
+
+    @router.get(
+        "/metrics",
+        response_model=dict[str, Any],
+        tags=["operations"],
+        summary="Application metrics (JSON; requires the API token)",
+    )
+    async def metrics_json(services: Services) -> dict[str, Any]:
+        return services.metrics.snapshot()
+
+    @router.get(
+        "/metrics/prometheus",
+        response_class=PlainTextResponse,
+        tags=["operations"],
+        summary="Application metrics in Prometheus text format (requires the API token)",
+    )
+    async def metrics_prometheus(services: Services) -> PlainTextResponse:
+        return PlainTextResponse(
+            services.metrics.render_prometheus(),
+            media_type="text/plain; version=0.0.4; charset=utf-8",
         )
 
     # ---- sessions -------------------------------------------------------------------

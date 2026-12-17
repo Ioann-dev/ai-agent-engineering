@@ -51,7 +51,7 @@ def parse_arguments(raw: str, *, usage: TokenUsage | None = None) -> Mapping[str
     """Parse tool arguments sent as a JSON string. Never repairs or fills anything in."""
     try:
         parsed = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise ProviderMalformedResponseError(
             "tool call arguments are not valid JSON", usage=usage
         ) from None

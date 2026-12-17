@@ -38,6 +38,8 @@ class WorkflowLimits(DomainModel):
     max_parallel: int = Field(default=3, ge=1, le=32)
     timeout_seconds: float = Field(default=120.0, gt=0, le=3600)
     max_handoff_bytes: int = Field(default=8192, ge=64, le=262_144)
+    require_usage_reporting: bool = False
+    """Strict accounting for every step: a response without reported usage fails the workflow."""
 
 
 class ConditionOperator(StrEnum):
@@ -172,6 +174,7 @@ class WorkflowStats(DomainModel):
     tool_calls: int = Field(ge=0)
     peak_parallelism: int = Field(ge=0)
     elapsed_seconds: float = Field(ge=0)
+    responses_without_usage: int = Field(default=0, ge=0)
 
 
 class WorkflowResult(DomainModel):

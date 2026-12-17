@@ -5,6 +5,8 @@ import time
 from collections.abc import Awaitable, Callable
 from uuid import uuid4
 
+from pydantic_core import to_json
+
 from ai_agent_engineering.context import ContextManager, PreparedContext, group_messages
 from ai_agent_engineering.domain import (
     AgentRequest,
@@ -18,6 +20,7 @@ from ai_agent_engineering.domain import (
     TerminationReason,
     ToolCall,
     ToolResult,
+    thaw,
 )
 from ai_agent_engineering.exceptions import (
     ContextBudgetExceededError,
@@ -26,6 +29,7 @@ from ai_agent_engineering.exceptions import (
     ProviderTimeoutError,
 )
 from ai_agent_engineering.llm import LLMProvider, LLMRequest, LLMResponse
+from ai_agent_engineering.metrics import NULL_METRICS, Metrics, SafeMetrics, record_agent_execution
 from ai_agent_engineering.runtime.abort import ExecutionAborted
 from ai_agent_engineering.runtime.budget import ExecutionBudget
 from ai_agent_engineering.runtime.policy import ToolPolicy
@@ -62,6 +66,7 @@ class AgentRuntime:
         event_sink: EventSink | None = None,
         tool_executor: ToolExecutor | None = None,
         context_manager: ContextManager | None = None,
+        metrics: Metrics | None = None,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
@@ -69,6 +74,7 @@ class AgentRuntime:
         self._tools = tools
         self._executor = tool_executor or ToolExecutor(tools, policy)
         self._context = context_manager or ContextManager()
+        self._metrics: Metrics = SafeMetrics(metrics) if metrics is not None else NULL_METRICS
         self._retry = retry_policy or RetryPolicy()
         self._sink = event_sink or NullEventSink()
         self._clock = clock
@@ -119,7 +125,9 @@ class AgentRuntime:
             state.finish(TerminationReason.INTERNAL_ERROR)
             error = ErrorInfo(code=ErrorCode.INTERNAL, message="The execution failed internally.")
         self._emit_finished(tracer, state)
-        return self._build_report(state, budget, error)
+        report = self._build_report(state, budget, error)
+        record_agent_execution(self._metrics, report)
+        return report
 
     async def _drive(
         self, state: ExecutionState, budget: ExecutionBudget, tracer: ExecutionTracer
@@ -230,6 +238,19 @@ class AgentRuntime:
             usage_reported=response.usage_reported,
             stop_reason=response.stop_reason.value,
         )
+        if _response_bytes(response) > budget.limits.max_response_bytes:
+            raise ExecutionAborted(
+                TerminationReason.INVALID_PROVIDER_RESPONSE,
+                ErrorCode.RESPONSE_TOO_LARGE,
+                "The provider response exceeded the size limit.",
+            )
+        if budget.limits.require_usage_reporting and not response.usage_reported:
+            raise ExecutionAborted(
+                TerminationReason.USAGE_UNREPORTED,
+                ErrorCode.USAGE_UNREPORTED,
+                "The provider reported no token usage and strict usage reporting is required.",
+                details={"limit": "usage_reporting"},
+            )
         budget.check_usage_within_budget()
         if response.stop_reason is StopReason.MAX_TOKENS:
             raise budget.token_budget_exhausted(
@@ -322,3 +343,12 @@ class AgentRuntime:
 def _tool_message(result: ToolResult) -> Message:
     content = result.model_dump_json(include={"output", "error"}, exclude_none=True)
     return Message.tool(result.call_id, content)
+
+
+def _response_bytes(response: LLMResponse) -> int:
+    """Size of the model's answer: its text plus the serialized arguments of its tool calls."""
+    message = response.message
+    total = len(message.content.encode("utf-8"))
+    for call in message.tool_calls:
+        total += len(to_json(thaw(call.arguments)))
+    return total

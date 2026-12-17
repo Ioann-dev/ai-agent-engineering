@@ -86,7 +86,7 @@ class Environment:
             return provider
 
         self.executor = AgentExecutor(self.registry, factory, **executor_kwargs)
-        self.engine = WorkflowEngine(self.executor)
+        self.engine = WorkflowEngine(self.executor, metrics=executor_kwargs.get("metrics"))
 
 
 def step(step_id: str, agent_id: str | None = None, **kwargs: Any) -> WorkflowStep:

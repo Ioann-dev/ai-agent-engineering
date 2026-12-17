@@ -32,7 +32,7 @@ packages = ["src/ai_agent_engineering"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-src = ["src", "tests"]
+src = ["src", "tests", "benchmarks", "scripts"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "N", "S", "C4", "SIM", "RUF", "PT", "ASYNC", "TCH"]
@@ -44,7 +44,7 @@ select = ["E", "F", "W", "I", "B", "UP", "N", "S", "C4", "SIM", "RUF", "PT", "AS
 python_version = "3.12"
 strict = true
 plugins = ["pydantic.mypy"]
-files = ["src", "tests", "examples"]
+files = ["src", "tests", "examples", "benchmarks", "scripts"]
 
 [tool.pydantic-mypy]
 init_forbid_extra = true
@@ -54,6 +54,9 @@ warn_required_dynamic_aliases = true
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "security: runtime security-invariant regression tests (offline, deterministic)",
+]
 testpaths = ["tests"]
 addopts = "--cov=ai_agent_engineering --cov-report=term-missing --cov-fail-under=90"
 
@@ -78,3 +81,7 @@ dev = [
     "ruff>=0.17.7",
     "uvicorn>=0.58.0",
 ]
+
+[tool.bandit]
+# Scans first-party non-test code. Test code legitimately uses assert and synthetic credentials.
+exclude_dirs = ["tests", ".venv"]

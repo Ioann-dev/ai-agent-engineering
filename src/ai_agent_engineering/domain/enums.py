@@ -86,6 +86,10 @@ class ErrorCode(StrEnum):
     HANDOFF_INVALID = "handoff_invalid"
     WORKFLOW_STEP_FAILED = "workflow_step_failed"
     INVALID_INPUT = "invalid_input"
+    USAGE_UNREPORTED = "usage_unreported"
+    RESPONSE_TOO_LARGE = "response_too_large"
+    RATE_LIMITED = "rate_limited"
+    OVERLOADED = "overloaded"
 
 
 class TerminationReason(StrEnum):
@@ -100,8 +104,10 @@ class TerminationReason(StrEnum):
     STEP_LIMIT = "step_limit"
     PROVIDER_REQUEST_LIMIT = "provider_request_limit"
     TOOL_CALL_LIMIT = "tool_call_limit"
-    TOKEN_LIMIT = "token_limit"  # noqa: S105 - enum label, not a credential
+    # An enum label that merely contains the word 'token'; not a credential.
+    TOKEN_LIMIT = "token_limit"  # noqa: S105  # nosec B105
     CONTEXT_LIMIT = "context_limit"
+    USAGE_UNREPORTED = "usage_unreported"
     POLICY_DENIED = "policy_denied"
     CANCELLED = "cancelled"
 
@@ -122,6 +128,7 @@ _STATUS_BY_REASON: dict[TerminationReason, ExecutionStatus] = {
     TerminationReason.TOOL_CALL_LIMIT: ExecutionStatus.LIMIT_EXCEEDED,
     TerminationReason.TOKEN_LIMIT: ExecutionStatus.LIMIT_EXCEEDED,
     TerminationReason.CONTEXT_LIMIT: ExecutionStatus.LIMIT_EXCEEDED,
+    TerminationReason.USAGE_UNREPORTED: ExecutionStatus.LIMIT_EXCEEDED,
     TerminationReason.POLICY_DENIED: ExecutionStatus.POLICY_DENIED,
     TerminationReason.CANCELLED: ExecutionStatus.CANCELLED,
 }

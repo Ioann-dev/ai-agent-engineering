@@ -38,6 +38,14 @@ class ApiSettings(BaseSettings):
     max_stored_results: int = Field(default=200, ge=1, le=10_000)
     result_ttl_seconds: float = Field(default=900.0, gt=0, le=86_400)
     shutdown_grace_seconds: float = Field(default=5.0, gt=0, le=60)
+    rate_limit_per_minute: float = Field(default=600.0, ge=0, le=1_000_000)
+    """Sustained requests per minute per peer address; 0 disables rate limiting."""
+    rate_limit_burst: int = Field(default=100, ge=1, le=100_000)
+    max_in_flight_requests: int = Field(default=64, ge=1, le=10_000)
+    max_tracked_clients: int = Field(default=1024, ge=1, le=100_000)
+    auth_failure_limit: int = Field(default=10, ge=0, le=1000)
+    """Failed authentications per window before a peer is locked out; 0 disables lockout."""
+    auth_failure_window_seconds: float = Field(default=60.0, gt=0, le=3600)
 
     @field_validator("host")
     @classmethod

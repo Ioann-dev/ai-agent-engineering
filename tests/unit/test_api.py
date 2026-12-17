@@ -171,11 +171,12 @@ class TestAuthentication:
         with caplog.at_level(logging.DEBUG, logger="ai_agent_engineering"):
             async with running(_app()) as client:
                 await client.get(
-                    "/api/v1/agents", headers={"Authorization": "Bearer sk-LEAK-CANDIDATE-123456"}
+                    "/api/v1/agents",
+                    headers={"Authorization": "Bearer sk-synthetic-LEAK-CANDIDATE-123456"},
                 )
                 await client.get("/api/v1/agents", headers=AUTH)
         text = " ".join(str(getattr(r, "structured", r.getMessage())) for r in caplog.records)
-        assert "sk-LEAK-CANDIDATE" not in text
+        assert "sk-synthetic-LEAK-CANDIDATE" not in text
         assert TOKEN not in text
         assert "Authorization" not in text
         assert "authorization" not in text.lower().replace("unauthorized", "")
@@ -717,6 +718,8 @@ class TestOpenApi:
         assert operations == {
             ("GET", "/health"),
             ("GET", "/ready"),
+            ("GET", "/api/v1/metrics"),
+            ("GET", "/api/v1/metrics/prometheus"),
             ("GET", "/api/v1/agents"),
             ("GET", "/api/v1/workflows"),
             ("POST", "/api/v1/sessions"),

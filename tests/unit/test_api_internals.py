@@ -260,3 +260,11 @@ async def test_task_manager_keeps_one_terminal_state_even_if_finished_twice() ->
     record = manager._records[snapshot.task_id]
     manager._finish(record, TaskStatus.CANCELLED)  # a late, conflicting finish
     assert manager.get(snapshot.task_id).status is TaskStatus.SUCCEEDED
+
+
+def test_gauges_are_skipped_until_the_services_exist() -> None:
+    from ai_agent_engineering.metrics import MetricsRegistry
+
+    registry = MetricsRegistry()
+    create_app(api_settings(), metrics=registry)
+    assert registry.snapshot()["tasks_active"]["series"] == []  # type: ignore[index]

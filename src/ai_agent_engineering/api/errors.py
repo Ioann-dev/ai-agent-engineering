@@ -44,6 +44,8 @@ def error_response(
 
 
 _HTTP_CODES = {
+    400: ("bad_request", "The request could not be parsed."),
+    415: ("unsupported_media_type", "The content type is not supported."),
     404: ("not_found", "The resource was not found."),
     405: ("method_not_allowed", "The method is not allowed for this resource."),
 }

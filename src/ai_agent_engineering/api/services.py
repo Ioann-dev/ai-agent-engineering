@@ -23,6 +23,7 @@ from ai_agent_engineering.exceptions import (
 from ai_agent_engineering.infrastructure import close_provider, create_provider
 from ai_agent_engineering.llm import LLMProvider
 from ai_agent_engineering.memory import InMemorySessionStore, SessionLeases
+from ai_agent_engineering.metrics import MetricsRegistry
 from ai_agent_engineering.tasks import TaskManager, TaskOutput
 from ai_agent_engineering.tracing import StructuredLogger
 from ai_agent_engineering.workflow import (
@@ -44,6 +45,7 @@ class AppServices:
     leases: SessionLeases
     tasks: TaskManager
     logger: StructuredLogger
+    metrics: MetricsRegistry
     closers: list[Callable[[], Awaitable[None]]] = field(default_factory=list)
 
     async def shutdown(self) -> int:
@@ -118,6 +120,7 @@ def build_services(
     core_settings: Settings | None = None,
     *,
     logger: StructuredLogger | None = None,
+    metrics: MetricsRegistry | None = None,
 ) -> AppServices:
     """Wire the demonstration agents and workflows.
 
@@ -128,6 +131,7 @@ def build_services(
     """
     core = core_settings or Settings()
     log = logger or StructuredLogger()
+    registry = metrics or MetricsRegistry()
     environment = build_demo_environment()
     closers: list[Callable[[], Awaitable[None]]] = []
     if core.llm_provider == "fake":
@@ -139,8 +143,8 @@ def build_services(
             return shared
 
         closers.append(lambda: close_provider(shared))
-    executor = AgentExecutor(environment.agents, provider_factory, logger=log)
-    engine = WorkflowEngine(executor, logger=log)
+    executor = AgentExecutor(environment.agents, provider_factory, logger=log, metrics=registry)
+    engine = WorkflowEngine(executor, logger=log, metrics=registry)
     return AppServices(
         api_settings=api_settings,
         agents=environment.agents,
@@ -155,8 +159,10 @@ def build_services(
             max_stored_results=api_settings.max_stored_results,
             result_ttl_seconds=api_settings.result_ttl_seconds,
             logger=log,
+            metrics=registry,
         ),
         logger=log,
+        metrics=registry,
         closers=closers,
     )
 
